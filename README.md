@@ -129,3 +129,22 @@ On Windows, with [Rust](https://rustup.rs) installed, this puts all four files i
 The Linux hub is built inside WSL, which needs Rust and g++. On Linux, run `./build-linux.sh` for the hub alone.
 
 `crates/hub/examples/e2e.rs` tests a real client end to end.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Free for noncommercial use, under the [PolyForm Noncommercial License 1.0.0](LICENSE). In short; the license itself is what counts:
+
+| You may, for free | You need written permission |
+|---|---|
+| use it yourself, at home, for study or for a hobby | use it in or for a company of any size |
+| use it in a school, charity, public research or government body | sell it, or a changed version of it |
+| change it, and share your version under the same terms, keeping the copyright notice | include it in a paid product or service |
+
+For permission, open an issue in this repository. The source is public, but because of these limits this is not an "open source"
+license as the Open Source Initiative defines it.
+
+The libraries it is built with have their own licenses.

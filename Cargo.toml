@@ -4,6 +4,8 @@ members = ["crates/common", "crates/client", "crates/hub", "crates/client-linux"
 default-members = ["crates/common", "crates/client", "crates/hub"]
 
 [workspace.package]
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
 version = "0.1.0"
 edition = "2021"
 
