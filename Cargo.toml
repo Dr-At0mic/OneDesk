@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/common", "crates/client", "crates/hub", "crates/client-linux", "crates/setup"]
+default-members = ["crates/common", "crates/client", "crates/hub"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+common = { path = "crates/common" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.15"
+yuv = "0.8"
+
+[workspace.dependencies.windows]
+version = "0.61"
+features = []
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+# Quick optimised builds while testing.
+[profile.quick]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
+strip = false
