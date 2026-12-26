@@ -1,6 +1,7 @@
 //! Installer and uninstaller for the hub (per user) and the client (service, needs admin).
 //! `/S` runs without questions, `/DIR=folder` and `/STARTUP=0` or `1` choose what the
-//! questions would, `--uninstall` removes.
+//! questions would, `--uninstall` removes. Updates also give `/WAIT=process id`, to let the
+//! running hub finish first, and `/RUN=open` or `background`, to start it again afterwards.
 #![windows_subsystem = "windows"]
 use anyhow::{bail, ensure, Context, Result};
 use std::os::windows::process::CommandExt;
@@ -214,7 +215,8 @@ fn install(quiet: bool, args: &[String]) -> Result<()> {
     };
     // The client is of little use when it is not running, the hub is fine without.
     let had = [NAME, OLD_NAME].iter().any(|n| unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, &HSTRING::from(n.replace(' ', "")), RRF_RT_REG_SZ, None, None, None).is_ok() });
-    let mut startup = given("/STARTUP=").map_or(CLIENT || had, |s| s != "0");
+    let kept = if CLIENT { starts_itself().unwrap_or(true) } else { had };
+    let mut startup = given("/STARTUP=").map_or(kept, |s| s != "0");
     if !quiet && !args.iter().any(|a| a == "--admin") {
         match questions(d, startup)? {
             Some(q) => (d, startup) = q,
@@ -235,10 +237,67 @@ fn install(quiet: bool, args: &[String]) -> Result<()> {
         }
         std::fs::create_dir_all(&d)?;
         protect(&d, true)?;
-        let foreign = std::fs::read_dir(&d)?.flatten().any(|e| !same || (e.file_name() != EXE && e.file_name() != "uninstall.exe"));
+        let foreign = std::fs::read_dir(&d)?.flatten().any(|e| !same || (e.file_name() != EXE && e.file_name() != "uninstall.exe" && e.file_name() != "onedesk.part"));
         ensure!(!foreign, "{} already has something in it. Choose another folder, or empty it.", d.display());
     }
     std::fs::create_dir_all(&d).with_context(|| format!("Can't create {}", d.display()))?;
+    if let Some(p) = given("/WAIT=").and_then(|p| p.parse().ok()) {
+        wait(p);
+    }
+    let r = replace(quiet, &d, old, renamed, startup);
+    if CLIENT && r.is_err() {
+        // Better the old version than none at all.
+        start_again();
+    }
+    if let Some(m) = given("/RUN=").filter(|_| !CLIENT) {
+        let _ = Command::new(&exe).args((m == "background").then_some("--background")).spawn();
+    }
+    r
+}
+
+/// Gives a process time to end by itself.
+fn wait(id: u32) {
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) {
+            WaitForSingleObject(p, 15_000);
+            let _ = CloseHandle(p);
+        }
+    }
+}
+
+fn start_again() {
+    unsafe {
+        if let Ok(m) = OpenSCManagerW(None, None, SC_MANAGER_CONNECT) {
+            if let Ok(s) = OpenServiceW(m, SERVICE, SERVICE_START) {
+                let _ = StartServiceW(s, None);
+                let _ = CloseServiceHandle(s);
+            }
+            let _ = CloseServiceHandle(m);
+        }
+    }
+}
+
+/// Whether the installed service starts with Windows.
+fn starts_itself() -> Option<bool> {
+    unsafe {
+        let m = OpenSCManagerW(None, None, SC_MANAGER_CONNECT).ok()?;
+        let r = OpenServiceW(m, SERVICE, SERVICE_QUERY_CONFIG).ok().and_then(|s| {
+            let mut b = [0u64; 1024];
+            let mut n = 0;
+            let q = b.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+            let r = QueryServiceConfigW(s, Some(q), size_of_val(&b) as u32, &mut n).ok().map(|_| (*q).dwStartType == SERVICE_AUTO_START);
+            let _ = CloseServiceHandle(s);
+            r
+        });
+        let _ = CloseServiceHandle(m);
+        r
+    }
+}
+
+/// The installation itself, once everything is decided.
+fn replace(quiet: bool, d: &Path, old: Option<PathBuf>, renamed: Option<PathBuf>, startup: bool) -> Result<()> {
+    let exe = d.join(EXE);
     let fresh = if CLIENT { !stop_service(SERVICE)? } else { false };
     let inherit = CLIENT && stop_service(OLD_SERVICE)?;
     stop_running(&exe);
@@ -248,13 +307,22 @@ fn install(quiet: bool, args: &[String]) -> Result<()> {
     if let Some(o) = &renamed {
         stop_running(&o.join(OLD_EXE));
     }
+    // Written beside it first, so that a full disk does not leave half a program.
+    let part = d.join("onedesk.part");
+    if let Err(e) = std::fs::write(&part, PAYLOAD) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e).with_context(|| format!("Can't write to {}", d.display()));
+    }
     let mut r = Ok(());
     for _ in 0..20 {
-        r = std::fs::write(&exe, PAYLOAD);
+        r = std::fs::rename(&part, &exe);
         if r.is_ok() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
     r.with_context(|| format!("Can't write {}", exe.display()))?;
     let un = d.join("uninstall.exe");
@@ -282,7 +350,7 @@ fn install(quiet: bool, args: &[String]) -> Result<()> {
     for n in ["NoModify", "NoRepair"] {
         tool("reg.exe", &["add", &k, "/v", n, "/t", "REG_DWORD", "/d", "1", "/f"])?;
     }
-    if let Some(o) = old.filter(|o| *o != d) {
+    if let Some(o) = old.filter(|o| o != d) {
         // Moved: the old copy goes, and its folder if nothing else is in it.
         let _ = std::fs::remove_file(o.join(EXE));
         let _ = std::fs::remove_file(o.join("uninstall.exe"));
@@ -358,6 +426,10 @@ fn uninstall(quiet: bool, args: &[String]) -> Result<()> {
     for e in std::fs::read_dir(&data).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "picture")) {
         let _ = std::fs::remove_file(e.path());
     }
+    for f in ["update.json", "update.tmp", if CLIENT { r"updates\OneDeskClient-Setup.exe" } else { r"updates\OneDesk-Setup.exe" }] {
+        let _ = std::fs::remove_file(data.join(f));
+    }
+    let _ = std::fs::remove_dir(data.join("updates"));
     let _ = std::fs::remove_dir(data);
     let _ = std::fs::remove_file(shortcut(NAME)?);
     let _ = std::fs::remove_file(&exe);

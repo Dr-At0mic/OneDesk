@@ -1,5 +1,6 @@
 //! Small window on the laptop: shows the pairing token and the paired hubs.
 use crate::pipe::{ask, Request, Status};
+use common::update::{self, Ask};
 use eframe::egui::{self, Color32, RichText};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ struct App {
 
 pub fn run() -> anyhow::Result<()> {
     let o = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_icon(egui::IconData { rgba: common::icon(64), width: 64, height: 64 }).with_inner_size([440.0, 460.0]).with_min_inner_size([380.0, 360.0]),
+        viewport: egui::ViewportBuilder::default().with_icon(egui::IconData { rgba: common::icon(64), width: 64, height: 64 }).with_inner_size([460.0, 600.0]).with_min_inner_size([380.0, 360.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -38,7 +39,7 @@ impl eframe::App for App {
             self.ask(Request::Status);
         }
         ctx.request_repaint_after(Duration::from_millis(1000));
-        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(20.0)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(20.0)).show(ctx, |ui| egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let st = match self.st.clone() {
                 Ok(s) => s,
                 Err(e) => {
@@ -102,6 +103,32 @@ impl eframe::App for App {
             } else {
                 "Microphone: to use your PC's microphone here, install VB-CABLE (see the guide)."
             });
-        });
+            ui.add_space(12.0);
+            ui.separator();
+            let u = &st.update;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("OneDesk Client {}", u.version)).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.link("About OneDesk").clicked() {
+                        update::browse(update::REPO);
+                    }
+                });
+            });
+            ui.weak(u.text());
+            let (mut check, mut auto) = (u.check, u.auto);
+            let a = ui.checkbox(&mut check, "Look for updates automatically").changed();
+            let b = ui.add_enabled(check && !u.fixed, egui::Checkbox::new(&mut auto, "Install them when no PC is connected")).changed();
+            if a || b {
+                self.ask(Request::Update(Ask::Set { check, auto: if a && check { true } else { auto } }));
+            }
+            let news = u.latest.is_some();
+            if ui.add_enabled(!u.busy(), egui::Button::new(if news { "Install now" } else { "Check now" })).clicked() {
+                if news && u.fixed {
+                    update::browse(&format!("{}/releases/latest", update::REPO));
+                } else {
+                    self.ask(Request::Update(if news { Ask::Install } else { Ask::Check }));
+                }
+            }
+        }));
     }
 }

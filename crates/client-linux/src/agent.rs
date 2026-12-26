@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use common::files;
 use common::net::{self, Class, Pace, Steps};
 use common::proto::*;
+use common::update::{self, Updater};
 use common::secure::{self, Accepted, Conn, Keys, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -15,7 +16,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const TOKEN_LIFE: Duration = Duration::from_secs(600);
@@ -95,6 +96,9 @@ pub struct Agent {
     ours: Mutex<Option<Content>>,
     offer: Mutex<(u64, Vec<PathBuf>)>,
     conns: AtomicUsize,
+    /// Connections that do something, unlike questions about updates.
+    work: AtomicUsize,
+    pub updates: OnceLock<Arc<Updater>>,
 }
 
 impl Agent {
@@ -149,9 +153,27 @@ pub fn run() -> Result<()> {
         ours: Mutex::new(None),
         offer: Mutex::new((0, vec![])),
         conns: AtomicUsize::new(0),
+        work: AtomicUsize::new(0),
+        updates: OnceLock::new(),
     });
     sound::recover();
     let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port())).context("port in use")?;
+    let me = Arc::downgrade(&a);
+    let busy = move || {
+        let a = me.upgrade()?;
+        if a.work.load(Relaxed) > 0 {
+            return Some("It installs once no PC is connected.".into());
+        }
+        term::programs().then(|| "It installs once the programs running in its terminals have ended.".into())
+    };
+    let exe = std::env::current_exe()?;
+    let ours = crate::install::is(&exe);
+    let put = move |new: &std::path::Path| {
+        update::swap(new, &exe)?;
+        // The service starts again by itself, as the new version.
+        std::process::exit(0)
+    };
+    let _ = a.updates.set(Updater::start(data_dir(), "onedesk-client-linux", !ours, Box::new(busy), Box::new(put), Box::new(|| ())));
     admin::serve(a.clone())?;
     std::thread::spawn(move || {
         while common::discovery::respond(id.clone(), port()).is_err() {
@@ -198,6 +220,12 @@ fn connection(a: &Arc<Agent>, s: TcpStream, keys: &Keys) -> Result<()> {
             c.rx.timeout(Some(Duration::from_secs(5)))?;
             let (hello, version) = read_hello(&c.rx.recv_raw()?)?;
             c.rx.timeout(None)?;
+            if let Hello::Update(q) = &hello {
+                let s = a.updates.get().context("not ready")?.ask(q);
+                return c.tx.send_raw(&serde_json::to_vec(&s)?);
+            }
+            a.work.fetch_add(1, Relaxed);
+            let _end = Work(a);
             match hello {
                 Hello::Main { .. } => session(a, c, version),
                 Hello::Audio => {
@@ -207,7 +235,19 @@ fn connection(a: &Arc<Agent>, s: TcpStream, keys: &Keys) -> Result<()> {
                 Hello::Put { clip } => put(a, c, clip),
                 Hello::Get { offer } => get(a, c, offer),
                 Hello::Terminal { id, cols, rows } => term::attach(c, id, cols, rows),
+                Hello::Update(_) => Ok(()),
             }
+        }
+    }
+}
+
+struct Work<'a>(&'a Agent);
+
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        self.0.work.fetch_sub(1, Relaxed);
+        if let Some(u) = self.0.updates.get() {
+            u.nudge();
         }
     }
 }

@@ -208,7 +208,7 @@ pub fn laptop(g: &Painter, r: Rect, open: f32, picture: Option<TextureId>, p: &P
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
-    Expand, Shrink, Files, Sound, Mic, More, Lock, Plus, Screen, Terminal, Close, Minimize, Maximize, Restore,
+    Expand, Shrink, Files, Sound, Mic, More, Lock, Plus, Screen, Terminal, Close, Minimize, Maximize, Restore, Gear, Update,
 }
 
 /// Line icons on a 20 unit grid. `off` strikes the symbol through.
@@ -263,6 +263,18 @@ pub fn icon(g: &Painter, at: Rect, i: Icon, col: Color32, off: bool) {
             arc(10.0, 7.5, 3.4, 180.0, 360.0);
             line(&[(6.6, 7.5), (6.6, 9.0)]);
             line(&[(13.4, 7.5), (13.4, 9.0)]);
+        }
+        Icon::Gear => {
+            // Two sliders; toothed wheels turn to mush at this size.
+            line(&[(2.0, 6.0), (18.0, 6.0)]);
+            line(&[(2.0, 14.0), (18.0, 14.0)]);
+            g.circle_filled(q(13.0, 6.0), 3.0 * k, col);
+            g.circle_filled(q(7.0, 14.0), 3.0 * k, col);
+        }
+        Icon::Update => {
+            line(&[(10.0, 3.0), (10.0, 13.0)]);
+            line(&[(6.0, 9.3), (10.0, 13.3), (14.0, 9.3)]);
+            line(&[(4.0, 17.0), (16.0, 17.0)]);
         }
         Icon::Plus => {
             line(&[(10.0, 4.0), (10.0, 16.0)]);

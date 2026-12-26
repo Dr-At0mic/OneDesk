@@ -78,11 +78,25 @@ unsafe extern "system" fn main(_: u32, _: *mut PWSTR) {
     state(SERVICE_STOPPED);
 }
 
+/// Starts the downloaded installer, which ends the service and this process.
+pub fn renew(setup: &std::path::Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Outside of the job, or it would end together with us.
+    let mut c = std::process::Command::new(setup).arg("/S").creation_flags((CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).0).spawn()?;
+    for _ in 0..180 {
+        if let Some(s) = c.try_wait()? {
+            anyhow::bail!("the installer ended early ({s})");
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    anyhow::bail!("the installer does not finish")
+}
+
 /// Agents die with the service, even if it crashes.
 unsafe fn job() -> Result<HANDLE> {
     let j = CreateJobObjectW(None, None)?;
     let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     SetInformationJobObject(j, JobObjectExtendedLimitInformation, &i as *const _ as _, size_of_val(&i) as u32)?;
     Ok(j)
 }

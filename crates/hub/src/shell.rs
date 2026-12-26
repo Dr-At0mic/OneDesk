@@ -13,7 +13,8 @@ use hub::config::Config;
 use hub::session::{Session, State};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use common::update::{Phase, Updater};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -35,6 +36,73 @@ static CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
 static ACTIVE: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 static TOGGLE: AtomicBool = AtomicBool::new(false);
 static SWITCH: AtomicI32 = AtomicI32::new(0);
+
+static UPDATES: OnceLock<Arc<Updater>> = OnceLock::new();
+/// Quitting anyway: an update that is ready may go in, and nothing starts again.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// The new version is taking over.
+static RENEWED: AtomicBool = AtomicBool::new(false);
+/// Start this again at the end, with or without a window.
+#[cfg(target_os = "linux")]
+static NEXT: Mutex<Option<(std::path::PathBuf, bool)>> = Mutex::new(None);
+
+pub fn updates() -> Option<Arc<Updater>> {
+    UPDATES.get().cloned()
+}
+
+fn watch_updates() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    let (asset, ours) = ("OneDesk-Setup.exe", exe.with_file_name("uninstall.exe").exists());
+    #[cfg(target_os = "linux")]
+    let (asset, ours) = ("onedesk-linux", hub::linux::install::is(&exe));
+    let busy = || {
+        let quiet = LEAVING.load(Relaxed) || (CTX.lock().unwrap().is_none() && DESK.lock().unwrap().tabs.is_empty());
+        (!quiet).then(|| "It installs when you quit, or once the window and all laptops are closed.".into())
+    };
+    let install = move |new: &std::path::Path| {
+        let window = CTX.lock().unwrap().is_some();
+        #[cfg(windows)]
+        {
+            let _ = &exe;
+            let mut c = std::process::Command::new(new);
+            c.args(["/S", &format!("/WAIT={}", std::process::id())]);
+            if !LEAVING.load(Relaxed) {
+                c.arg(if window { "/RUN=open" } else { "/RUN=background" });
+            }
+            c.spawn()?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            common::update::swap(new, &exe)?;
+            if !LEAVING.load(Relaxed) {
+                *NEXT.lock().unwrap() = Some((exe.clone(), window));
+            }
+        }
+        RENEWED.store(true, Relaxed);
+        asked(Ask::Quit);
+        Ok(())
+    };
+    let _ = UPDATES.set(Updater::start(hub::config::dir()?, asset, !ours, Box::new(busy), Box::new(install), Box::new(wake)));
+    Ok(())
+}
+
+/// The program ends: a good moment for an update that waits for one.
+fn last_update() {
+    let Some(u) = UPDATES.get() else { return };
+    let s = u.state();
+    if RENEWED.load(Relaxed) || !s.auto || s.phase != Phase::Ready {
+        return;
+    }
+    LEAVING.store(true, Relaxed);
+    for _ in 0..100 {
+        u.nudge();
+        std::thread::sleep(Duration::from_millis(100));
+        if RENEWED.load(Relaxed) || matches!(u.state().phase, Phase::Failed(_)) {
+            return;
+        }
+    }
+}
 
 pub fn wake() {
     let c = CTX.lock().unwrap().clone();
@@ -143,6 +211,9 @@ pub fn run(background: bool) -> anyhow::Result<()> {
     #[cfg(windows)]
     common::audio::set_output(&cfg.output);
     tray::start(asked);
+    if let Err(e) = watch_updates() {
+        eprintln!("updates: {e:#}");
+    }
     let mut show = !background;
     let r = loop {
         if show {
@@ -173,6 +244,13 @@ pub fn run(background: bool) -> anyhow::Result<()> {
     };
     tray::stop();
     finish();
+    last_update();
+    #[cfg(target_os = "linux")]
+    if let Some((exe, window)) = NEXT.lock().unwrap().take() {
+        use std::os::unix::process::CommandExt;
+        let e = std::process::Command::new(exe).args((!window).then_some("--background")).exec();
+        eprintln!("The new version did not start: {e}");
+    }
     r
 }
 
@@ -531,6 +609,11 @@ impl Shell {
             ui.painter().text(pos2(x + 31.0, y), egui::Align2::LEFT_CENTER, "Laptops", egui::FontId::proportional(14.0), ink(front == 0));
             resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, front == 0, "Laptops"));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if front == 0 {
+                    if let Some(h) = &mut self.home {
+                        h.leave_page();
+                    }
+                }
                 DESK.lock().unwrap().front = 0;
             }
         }

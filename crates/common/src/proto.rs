@@ -23,6 +23,9 @@ pub enum Hello {
     Get { offer: u64 },
     /// Opens terminal number `id`, or returns to it when it is still running.
     Terminal { id: u16, cols: u16, rows: u16 },
+    /// About the client's own updates. Answered with `update::State` as JSON. Clients before
+    /// 0.2.0 hang up instead.
+    Update(crate::update::Ask),
 }
 
 /// 2: capabilities, pauses, heartbeats and terminals. Older programs ignore the number.

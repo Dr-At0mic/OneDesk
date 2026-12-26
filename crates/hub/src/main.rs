@@ -21,6 +21,10 @@ fn main() {
         ["install", rest @ ..] => return end(hub::linux::install::install(rest)),
         #[cfg(target_os = "linux")]
         ["uninstall"] => return end(hub::linux::install::uninstall()),
+        ["version"] => {
+            println!("{}", common::update::VERSION);
+            return;
+        }
         ["view", id] => shell::solo(id),
         rest => shell::run(rest == ["--background"]),
     };

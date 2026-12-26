@@ -29,6 +29,7 @@ struct Out {
 }
 
 struct Term {
+    pid: u32,
     pty: File,
     out: Mutex<Out>,
     /// Breaks the present hub's connection, even while it is being written to.
@@ -36,6 +37,19 @@ struct Term {
 }
 
 static TERMS: Mutex<BTreeMap<u16, Arc<Term>>> = Mutex::new(BTreeMap::new());
+
+/// Programs that the user started and that would end with this one: everything in our service
+/// besides ourselves and shells that merely wait.
+pub fn programs() -> bool {
+    let shells: Vec<u32> = TERMS.lock().unwrap().values().map(|t| t.pid).chain([std::process::id()]).collect();
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let list = own.lines().find_map(|l| l.strip_prefix("0::")).and_then(|c| std::fs::read_to_string(format!("/sys/fs/cgroup{c}/cgroup.procs")).ok());
+    match list {
+        Some(l) => l.lines().filter_map(|p| p.parse().ok()).any(|p| !shells.contains(&p)),
+        // Can't tell.
+        None => shells.len() > 1,
+    }
+}
 
 pub fn running() -> Vec<u16> {
     TERMS.lock().unwrap().keys().copied().collect()
@@ -85,7 +99,7 @@ fn start(id: u16) -> Result<Arc<Term>> {
     let mut child = c.spawn().with_context(|| format!("{shell} did not start"))?;
     drop(c); // holds copies of the other end
     let mut r = pty.try_clone()?;
-    let t = Arc::new(Term { pty, out: Mutex::default(), closer: Mutex::new(None) });
+    let t = Arc::new(Term { pid: child.id(), pty, out: Mutex::default(), closer: Mutex::new(None) });
     let me = t.clone();
     std::thread::spawn(move || {
         let mut b = vec![0u8; 32 * 1024];

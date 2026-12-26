@@ -2,6 +2,7 @@
 //! Talks to the agent over a socket only this user can open.
 use crate::agent::{Agent, Hub};
 use anyhow::{Context, Result};
+use common::update::{Ask, State};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -15,6 +16,7 @@ pub enum Request {
     Status,
     NewToken,
     Remove(String),
+    Update(Ask),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -23,6 +25,7 @@ pub struct Status {
     pub hubs: Vec<Hub>,
     pub token: Option<(String, u64)>,
     pub connected: Option<String>,
+    pub update: State,
 }
 
 fn path() -> PathBuf {
@@ -49,16 +52,23 @@ fn answer(a: &Agent, s: UnixStream) -> Result<()> {
     s.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
     let mut l = String::new();
     BufReader::new((&s).take(4096)).read_line(&mut l)?;
-    match serde_json::from_str(&l)? {
+    let r: Request = serde_json::from_str(&l)?;
+    match &r {
         Request::Status => {}
         Request::NewToken => a.new_token(),
-        Request::Remove(k) => a.remove_hub(&k)?,
+        Request::Remove(k) => a.remove_hub(k)?,
+        Request::Update(_) => {}
     }
+    let q = match r {
+        Request::Update(q) => q,
+        _ => Ask::Status,
+    };
     let st = Status {
         name: common::computer_name(),
         hubs: a.cfg.lock().unwrap().hubs.clone(),
         token: a.token(),
         connected: a.current.lock().unwrap().as_ref().map(|c| c.name.clone()),
+        update: a.updates.get().context("not ready")?.ask(&q),
     };
     writeln!(&s, "{}", serde_json::to_string(&st)?)?;
     Ok(())
@@ -84,6 +94,7 @@ pub fn cli(a: &[&str]) -> Result<()> {
             for h in s.hubs {
                 println!("  paired hub: {}  ({})", h.name, &h.key[..16]);
             }
+            println!("  version {}: {}", s.update.version, s.update.text());
         }
         ["remove", id] => {
             let s = ask(&Request::Status)?;
@@ -91,7 +102,40 @@ pub fn cli(a: &[&str]) -> Result<()> {
             ask(&Request::Remove(h.key.clone()))?;
             println!("Removed {}", h.name);
         }
-        _ => println!("onedesk-client install | pair | status | remove <id> | uninstall"),
+        ["updates", rest @ ..] => {
+            let now = ask(&Request::Status)?.update;
+            let q = match rest {
+                [] => Ask::Status,
+                ["on"] => Ask::Set { check: true, auto: true },
+                ["notify"] => Ask::Set { check: true, auto: false },
+                ["off"] => Ask::Set { check: false, auto: false },
+                ["check"] => Ask::Check,
+                ["install"] => Ask::Install,
+                _ => anyhow::bail!("updates [on | notify | off | check | install]"),
+            };
+            let mut s = ask(&Request::Update(q.clone()))?.update;
+            for _ in 0..240 {
+                if !matches!(q, Ask::Check | Ask::Install) || (!s.busy() && s.checked != now.checked) || matches!(s.phase, common::update::Phase::Failed(_)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match ask(&Request::Status) {
+                    Ok(n) if n.update.version != now.version => {
+                        println!("Updated from {} to {}", now.version, n.update.version);
+                        return Ok(());
+                    }
+                    Ok(n) => s = n.update,
+                    Err(_) => {} // restarting
+                }
+            }
+            println!("Version {}. {}", s.version, s.text());
+            println!("{}", match (s.check, s.auto) {
+                (false, _) => "Updates are off. Turn them on with: updates on",
+                (_, true) => "New versions are installed automatically.",
+                _ => "New versions are only announced. To install one: updates install",
+            });
+        }
+        _ => println!("onedesk-client install | pair | status | remove <id> | updates [on | notify | off | check | install] | uninstall"),
     }
     Ok(())
 }
@@ -99,6 +143,27 @@ pub fn cli(a: &[&str]) -> Result<()> {
 fn zenity(a: &[&str]) -> Result<(bool, String)> {
     let o = Command::new("zenity").args(["--title=OneDesk", "--width=420"]).args(a).output().context("zenity is missing")?;
     Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string()))
+}
+
+fn updates() -> Result<()> {
+    let s = ask(&Request::Status)?.update;
+    let o = Command::new("zenity")
+        .args(["--title=OneDesk", "--width=420", "--question", "--no-markup", "--cancel-label=Close"])
+        .arg(format!("--ok-label={}", if s.latest.is_some() && !s.fixed { "Install now" } else { "Check now" }))
+        .arg(format!("--extra-button={}", if s.auto { "Turn automatic updates off" } else { "Turn automatic updates on" }))
+        .arg(format!("--text=OneDesk Client {}\n\n{}\nAutomatic updates are {}.", s.version, s.text(), if s.auto { "on" } else { "off" }))
+        .output()?;
+    if o.status.success() {
+        ask(&Request::Update(if s.latest.is_some() { Ask::Install } else { Ask::Check }))?;
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        // It restarts itself while installing.
+        let n = (0..20).find_map(|_| ask(&Request::Status).ok().filter(|n| !n.update.busy()).or_else(|| { std::thread::sleep(std::time::Duration::from_secs(1)); None }));
+        let t = n.map_or("Still working on it.".into(), |n| format!("Version {}. {}", n.update.version, n.update.text()));
+        zenity(&["--info", "--no-markup", &format!("--text={t}")])?;
+    } else if String::from_utf8_lossy(&o.stdout).contains("Turn") {
+        ask(&Request::Update(Ask::Set { check: s.check || !s.auto, auto: !s.auto }))?;
+    }
+    Ok(())
 }
 
 pub fn window() -> Result<()> {
@@ -111,6 +176,7 @@ pub fn window() -> Result<()> {
     let o = Command::new("zenity")
         .args(["--title=OneDesk", "--width=420", "--question", "--no-markup", "--ok-label=Pair with a hub", "--cancel-label=Close"])
         .arg("--extra-button=Remove a hub")
+        .arg("--extra-button=Updates")
         .arg(format!("--text={}\n\n{state}\nPaired hubs: {hubs}", s.name))
         .output()?;
     if o.status.success() {
@@ -125,6 +191,8 @@ pub fn window() -> Result<()> {
         if ok && !k.is_empty() {
             ask(&Request::Remove(k))?;
         }
+    } else if String::from_utf8_lossy(&o.stdout).contains("Updates") {
+        updates()?;
     }
     Ok(())
 }

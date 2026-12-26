@@ -10,12 +10,13 @@ use common::audio::{self, Player, Sink, Source};
 use common::clip::{Clipboard, Copied};
 use common::net::{self, Class, Pace, Radio, Trend};
 use common::proto::*;
+use common::update::Updater;
 use common::secure::{self, Accepted, Conn, Receiver, Sender};
 use common::video::{Encoder, Nv12};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const TOKEN_LIFE: Duration = Duration::from_secs(600);
@@ -38,6 +39,9 @@ pub struct Agent {
     offer: Mutex<(u64, Vec<PathBuf>)>,
     clip_out: Mutex<Option<Arc<Mutex<Sender>>>>,
     conns: AtomicUsize,
+    /// Connections that do something, unlike questions about updates.
+    work: AtomicUsize,
+    pub updates: OnceLock<Arc<Updater>>,
 }
 
 impl Agent {
@@ -112,9 +116,16 @@ pub fn run() -> Result<()> {
         offer: Mutex::new((0, vec![])),
         clip_out: Mutex::new(None),
         conns: AtomicUsize::new(0),
+        work: AtomicUsize::new(0),
+        updates: OnceLock::new(),
     });
     let a = agent.clone();
     *agent.clip.lock().unwrap() = Clipboard::start(move |c| a.copied(c)).ok();
+    let me = Arc::downgrade(&agent);
+    let busy = move || (me.upgrade()?.work.load(Relaxed) > 0).then(|| "It installs once no PC is connected.".into());
+    // Only the installed service may replace itself.
+    let ours = crate::user::SYSTEM.load(Relaxed);
+    let _ = agent.updates.set(Updater::start(crate::config::dir(), "OneDeskClient-Setup.exe", !ours, Box::new(busy), Box::new(crate::service::renew), Box::new(|| ())));
     let a = agent.clone();
     std::thread::spawn(move || crate::pipe::serve(a));
     std::thread::spawn(move || {
@@ -167,13 +178,31 @@ fn connection(a: &Arc<Agent>, s: TcpStream, keys: &secure::Keys) -> Result<()> {
             c.rx.timeout(Some(Duration::from_secs(5)))?;
             let (hello, version) = read_hello(&c.rx.recv_raw()?)?;
             c.rx.timeout(None)?;
+            if let Hello::Update(q) = &hello {
+                let s = a.updates.get().context("not ready")?.ask(q);
+                return c.tx.send_raw(&serde_json::to_vec(&s)?);
+            }
+            a.work.fetch_add(1, Relaxed);
+            let _end = Work(a);
             match hello {
                 Hello::Main { .. } => session(a, c, version),
                 Hello::Audio => sound(c),
                 Hello::Put { clip } => put(a, c, clip),
                 Hello::Get { offer } => get(a, c, offer),
                 Hello::Terminal { .. } => anyhow::bail!("no terminals on Windows"),
+                Hello::Update(_) => Ok(()),
             }
+        }
+    }
+}
+
+struct Work<'a>(&'a Agent);
+
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        self.0.work.fetch_sub(1, Relaxed);
+        if let Some(u) = self.0.updates.get() {
+            u.nudge();
         }
     }
 }

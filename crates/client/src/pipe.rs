@@ -3,6 +3,7 @@
 use crate::agent::Agent;
 use crate::config::Hub;
 use anyhow::{Context, Result};
+use common::update::{Ask, State};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -26,6 +27,7 @@ pub enum Request {
     NewToken,
     CancelToken,
     Remove(String),
+    Update(Ask),
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -35,6 +37,8 @@ pub struct Status {
     pub token: Option<(String, u64)>,
     pub connected: Option<String>,
     pub virtual_mic: bool,
+    #[serde(default)]
+    pub update: State,
 }
 
 pub fn serve(a: Arc<Agent>) {
@@ -81,18 +85,25 @@ unsafe fn listen(first: bool) -> Result<File> {
 fn answer(a: &Agent, f: File) -> Result<()> {
     let mut line = String::new();
     BufReader::new((&f).take(4096)).read_line(&mut line)?;
-    match serde_json::from_str(&line)? {
+    let r: Request = serde_json::from_str(&line)?;
+    match &r {
         Request::Status => {}
         Request::NewToken => drop(a.new_token()),
         Request::CancelToken => *a.token.lock().unwrap() = None,
-        Request::Remove(k) => a.remove_hub(&k)?,
+        Request::Remove(k) => a.remove_hub(k)?,
+        Request::Update(_) => {}
     }
+    let q = match r {
+        Request::Update(q) => q,
+        _ => Ask::Status,
+    };
     let s = Status {
         name: common::computer_name(),
         hubs: a.cfg.lock().unwrap().hubs.clone(),
         token: a.token(),
         connected: a.current.lock().unwrap().as_ref().map(|c| c.0.clone()),
         virtual_mic: common::audio::has_virtual_mic(),
+        update: a.updates.get().context("not ready")?.ask(&q),
     };
     (&f).write_all(format!("{}\n", serde_json::to_string(&s)?).as_bytes())?;
     (&f).flush()?;

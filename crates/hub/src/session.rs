@@ -554,6 +554,14 @@ pub fn send_files(d: &Device, keys: &Keys, paths: &[PathBuf], clip: bool, progre
     }
 }
 
+/// Asks a laptop about its own updates. None: it is too old to know about them.
+pub fn updates(d: &Device, keys: &Keys, a: &common::update::Ask) -> Result<Option<common::update::State>> {
+    let mut c = secure::connect(d.addr(), keys, &d.key())?;
+    c.tx.send_raw(&common::proto::hello(&Hello::Update(a.clone())))?;
+    c.rx.timeout(Some(Duration::from_secs(5)))?;
+    Ok(c.rx.recv_raw().ok().and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
 pub fn pair(addr: SocketAddr, keys: &Keys, token: &str) -> Result<Device> {
     let (c, ok) = secure::pair_connect(addr, keys, token)?;
     let name = ok.name.chars().filter(|c| !c.is_control()).take(64).collect();

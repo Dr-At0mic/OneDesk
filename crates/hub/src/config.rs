@@ -89,7 +89,7 @@ fn protect(data: &[u8], _: bool) -> Result<Vec<u8>> {
     Ok(data.to_vec())
 }
 
-fn dir() -> Result<PathBuf> {
+pub fn dir() -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("ONEDESK_HUB_DATA") {
         return Ok(d.into());
     }

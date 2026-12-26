@@ -16,6 +16,11 @@ fn icon() -> Result<PathBuf> {
 const OLD_MENU: &str = ".local/share/applications/controlhub.desktop";
 const OLD_START: &str = ".config/autostart/controlhub.desktop";
 
+/// Whether the menu entry starts this very program.
+pub fn is(exe: &std::path::Path) -> bool {
+    menu().ok().and_then(|m| installed(&m, "Exec")).and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == exe)
+}
+
 /// Ends and removes the program under its old name.
 fn forget_old(bin: PathBuf) -> Result<()> {
     if bin.file_name().is_some_and(|n| n == "controlhub") {

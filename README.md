@@ -14,6 +14,23 @@ The PC you sit at runs the **hub**. Every machine you control runs the **client*
 | `OneDeskClient-Setup.exe` | each Windows laptop |
 | `onedesk-client-linux` | each Linux laptop with GNOME, and Linux servers without a desktop |
 
+## Screenshots
+
+The machines and names in these are made up.
+
+<p align="center">
+  <img src="assets/images/laptops.png" width="820" alt="The start page: paired laptops on a shelf, two connected with their lids open and one that is off">
+</p>
+<p align="center">
+  <img src="assets/images/laptop-in-a-tab.png" width="820" alt="A Linux laptop's desktop, controlled in a tab">
+</p>
+<p align="center">
+  <img src="assets/images/server-terminal.png" width="820" alt="A server without a desktop, opened as a terminal in a tab">
+</p>
+<p align="center">
+  <img src="assets/images/settings.png" width="820" alt="The settings page, with updates for this PC and for every laptop and server">
+</p>
+
 ## Which Linux
 
 Tested on Ubuntu only. All parts need a 64-bit Intel or AMD processor.
@@ -30,7 +47,7 @@ The installers name missing packages as Ubuntu calls them. Elsewhere, look for t
 ## Set up
 
 **1. PC, Windows:** run `OneDesk-Setup.exe`. It asks for the folder
-and whether to start when you sign in. To update, quit OneDesk, then run the new one; pairings and folder stay.
+and whether to start when you sign in.
 
 **1. PC, Linux:** in a terminal, as your normal user, then open **OneDesk** from the app menu:
 
@@ -78,7 +95,8 @@ start-up setting carry over. Old and new versions work with each other, so the m
 - **Control** opens the laptop in a tab. All keys go to it while its tab is in front, including Win and Alt+Tab.
 - **Tabs:** open as many laptops as you like. **Ctrl+Alt+PgUp / PgDn** switches between them. Only the tab in front sends pictures.
 - **Terminal** opens a terminal on a Linux laptop or server, and more of them. What runs there keeps running when you disconnect.
-- **Background:** closing the window keeps the laptops connected, and their sound playing. Open it again from its icon near the clock, or by starting it again. To quit, right-click the icon, or use the menu on the *Laptops* tab. That menu also has the start-up and background settings.
+- **Background:** closing the window keeps the laptops connected, and their sound playing. Open it again from its icon near the clock, or by starting it again. To quit, right-click the icon, or use the bottom of the settings page.
+- **Settings and about:** the button at the top right of the *Laptops* tab.
 - **Full screen:** toolbar button or **Ctrl+Alt+Enter**, which also leaves it. In full screen, move to the small tab at the top edge for the toolbar.
 - **Copy and paste** text, images, files and folders in either direction while the window is open. Between two laptops it works when both windows are open. Files over 1 GB ask first.
 - **Send files:** the button, or drop files on the window. They land in the laptop's Downloads folder.
@@ -107,6 +125,24 @@ Terminal programs survive a lost connection, but not a restart of the server or 
 Picture quality follows the connection, so that a slow moment costs sharpness instead of delay. For the least delay, use the 5 GHz band,
 and a cable for the PC if possible.
 
+## Updates
+
+From version 0.2.0 on, the hub and every client look for a new version twice a day in this project's latest GitHub release, and install it by themselves:
+
+- **A laptop or server** waits until no PC is connected and, on Linux, until the programs in its terminals have ended.
+- **The hub** waits until its window and all laptops are closed, or until you quit it. **Update and restart** does it at once.
+
+**Settings** in the hub shows the version of this PC and of every machine that can be reached. The switch beside a machine turns its automatic
+updates on or off, and **Update now** doesn't wait for a quiet moment. The same is in *OneDesk Client* on each laptop, and on a server:
+
+    ~/.local/bin/onedesk-client updates            # what it has, and what there is
+    ~/.local/bin/onedesk-client updates off        # or: on, notify, check, install
+
+Looking for updates contacts GitHub, and nothing else does. Switched off, OneDesk talks only to your own machines.
+Every download is checked against a list that is signed with the maintainer's key. Changed files and older versions are refused.
+
+**From 0.1.0 or Control Hub**, install the new version once by hand, over the old one; pairings and folder stay.
+
 ## Good to know
 
 - A sleeping laptop can't be reached. Set it not to sleep when plugged in, and "do nothing" when the lid closes.
@@ -120,15 +156,18 @@ and a cable for the PC if possible.
 - A paired hub has full control of the laptop. Remove it any time in OneDesk Client.
 - The hub's own key is encrypted for your account on Windows. On Linux it is a file only your user can read, in `~/.config/onedesk-hub`.
 - The laptop shows a notification when a hub connects.
+- Whoever has the maintainer's signing key could update every machine that has automatic updates on. If that worries you, switch them off and install by hand.
 
 ## Build
 
 On Windows, with [Rust](https://rustup.rs) installed, this puts all four files into `dist`:
 
-    rustup target add x86_64-unknown-linux-musl
     powershell -ExecutionPolicy Bypass -File build.ps1
 
-The Linux hub is built inside WSL, which needs Rust and g++. On Linux, run `./build-linux.sh` for the hub alone.
+The two Linux programs are built inside WSL, which needs Rust and g++. On Linux, run `./build-linux.sh` for them alone.
+
+Programs you build yourself still update to this project's releases. For your own releases, make a key with
+`cargo run -p common --example sign -- new KEYFILE`, put the public half in `crates/common/update-key.txt`, and change `REPO` in `crates/common/src/update.rs`.
 
 After changing dependencies, run `python tools/notices.py` to update the list of their licenses.
 

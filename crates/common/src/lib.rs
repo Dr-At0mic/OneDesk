@@ -14,6 +14,7 @@ pub mod mime;
 pub mod pipewire;
 pub mod proto;
 pub mod secure;
+pub mod update;
 #[cfg(windows)]
 pub mod video;
 

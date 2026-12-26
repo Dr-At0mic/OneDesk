@@ -24,6 +24,10 @@ fn main() -> anyhow::Result<()> {
         ["agent"] => agent::run(),
         ["install", rest @ ..] => install::install(rest),
         ["uninstall"] => install::uninstall(),
+        ["version"] => {
+            println!("{}", common::update::VERSION);
+            Ok(())
+        }
         ["window"] => admin::window(),
         rest => admin::cli(rest),
     }

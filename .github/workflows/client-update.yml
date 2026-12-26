@@ -1,0 +1,16 @@
+# Installs the Windows client on a clean machine, lets it update itself, and removes it again.
+# It needs administrator rights, so it is easier here than on somebody's own PC.
+name: Windows client updates itself
+on:
+  workflow_dispatch:
+  push:
+    branches: ["test/**"]
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File tools/test-client-update.ps1

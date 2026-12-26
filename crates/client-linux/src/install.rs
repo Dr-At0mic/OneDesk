@@ -25,6 +25,11 @@ fn forget_old() -> Result<()> {
     Ok(())
 }
 
+/// Whether the service starts this very program.
+pub fn is(exe: &std::path::Path) -> bool {
+    unit().ok().and_then(|u| installed(&u, "ExecStart")).and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == exe)
+}
+
 fn systemctl(a: &[&str]) -> Result<()> {
     let s = Command::new("systemctl").arg("--user").args(a).status().context("systemctl is missing")?;
     ensure!(s.success(), "systemctl --user {} failed", a.join(" "));

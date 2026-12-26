@@ -1,4 +1,6 @@
 //! The shelves: all laptops, and pairing new ones.
+mod settings;
+
 use crate::theme::{self, head, icon, laptop, primary, quiet, size, tool, Icon, Palette, LED};
 use common::discovery::{Found, Scanner};
 use common::proto::port;
@@ -30,7 +32,17 @@ struct Pairing {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Shelves,
+    Settings,
+    About,
+}
+
 pub struct Home {
+    page: Page,
+    fleet: Arc<Mutex<HashMap<String, settings::Fleet>>>,
+    logo: Option<egui::TextureHandle>,
     cfg: Config,
     sh: Arc<Mutex<Shared>>,
     pairing: Option<Pairing>,
@@ -71,6 +83,7 @@ impl Home {
         let (s, c, x) = (sh.clone(), ctx.clone(), closed.clone());
         std::thread::spawn(move || scan(s, c, x));
         Ok(Home {
+            page: Page::Shelves, fleet: Default::default(), logo: None,
             cfg: Config::load()?, sh, pairing: None, remove: None, rename: None, connected: Vec::new(), quit: false, want: None,
             startup: crate::autostart::on(), closed, pics: HashMap::new(),
         })
@@ -83,35 +96,6 @@ impl Home {
 
     pub fn tell(&self, note: String) {
         self.sh.lock().unwrap().note = Some((note, false));
-    }
-
-    fn settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let r = tool(ui, p, Icon::More, "", None).on_hover_text("Settings");
-        let id = ui.id().with("settings");
-        if r.clicked() {
-            self.reload();
-            self.startup = crate::autostart::on();
-            ui.memory_mut(|m| m.toggle_popup(id));
-        }
-        egui::popup_below_widget(ui, id, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-            ui.set_min_width(300.0);
-            let mut b = self.cfg.background;
-            if ui.checkbox(&mut b, "Stay connected when this window is closed").changed() {
-                Config::update(|c| c.background = b);
-                self.reload();
-            }
-            if ui.checkbox(&mut self.startup, "Start in the background when I sign in").changed() {
-                let r = std::env::current_exe().map_err(Into::into).and_then(|e| crate::autostart::set(self.startup, &e));
-                if let Err(e) = r {
-                    self.startup = crate::autostart::on();
-                    self.tell(format!("Could not change that: {e:#}"));
-                }
-            }
-            ui.separator();
-            if ui.button("Disconnect everything and quit").clicked() {
-                self.quit = true;
-            }
-        });
     }
 
     fn reload(&mut self) {
@@ -212,10 +196,18 @@ impl Home {
         theme::style(ctx, &p);
         self.pictures(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.wall).inner_margin(egui::Margin::symmetric(28, 24))).show(ctx, |ui| {
+            if self.page != Page::Shelves {
+                return self.pages(ui, &p);
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Your laptops").font(head(30.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.settings(ui, &p);
+                    if tool(ui, &p, Icon::Gear, "", None).on_hover_text("Settings and about").clicked() {
+                        self.reload();
+                        self.startup = crate::autostart::on();
+                        self.sh.lock().unwrap().note = None;
+                        self.page = Page::Settings;
+                    }
                     if tool(ui, &p, Icon::Plus, "Add by IP address", None).clicked() {
                         self.sh.lock().unwrap().note = None;
                         self.pairing = Some(Pairing { title: "Add a laptop".into(), ip: String::new(), ask_ip: true, token: String::new(), port: port(), error: None });
@@ -229,6 +221,8 @@ impl Home {
                     ui.label(b);
                 } else if let (Some((n, ok)), None) = (&note, &self.pairing) {
                     ui.colored_label(if *ok { p.ink } else { p.action }, n);
+                } else {
+                    self.news(ui, &p);
                 }
             });
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
