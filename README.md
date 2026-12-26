@@ -5,7 +5,9 @@ microphone, clipboard and files, plus a terminal for headless servers. No accoun
 
 The PC you sit at runs the **hub**. Every machine you control runs the **client**.
 
-| File in `dist` (see [Build](#build)) | Install on |
+**[Download the latest release](https://github.com/Dr-At0mic/OneDesk/releases/latest)**, or [build it yourself](#build).
+
+| File | Install on |
 |---|---|
 | `OneDesk-Setup.exe` | your Windows PC (the hub) |
 | `onedesk-linux` | or your Linux PC (the hub), with Wayland |
@@ -128,6 +130,8 @@ On Windows, with [Rust](https://rustup.rs) installed, this puts all four files i
 
 The Linux hub is built inside WSL, which needs Rust and g++. On Linux, run `./build-linux.sh` for the hub alone.
 
+After changing dependencies, run `python tools/notices.py` to update the list of their licenses.
+
 `crates/hub/examples/e2e.rs` tests a real client end to end.
 
 ## Contributing
@@ -147,4 +151,4 @@ Free for noncommercial use, under the [PolyForm Noncommercial License 1.0.0](LIC
 For permission, open an issue in this repository. The source is public, but because of these limits this is not an "open source"
 license as the Open Source Initiative defines it.
 
-The libraries it is built with have their own licenses.
+The libraries it is built with have their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
