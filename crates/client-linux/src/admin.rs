@@ -1,6 +1,7 @@
 //! Pairing and managing hubs, from the terminal or a small dialog.
 //! Talks to the agent over a socket only this user can open.
 use crate::agent::{Agent, Hub};
+use crate::signin;
 use anyhow::{Context, Result};
 use common::update::{Ask, State};
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,9 @@ pub fn cli(a: &[&str]) -> Result<()> {
                 println!("  paired hub: {}  ({})", h.name, &h.key[..16]);
             }
             println!("  version {}: {}", s.update.version, s.update.text());
+            if signin::possible() {
+                println!("  {}", signin::text());
+            }
         }
         ["remove", id] => {
             let s = ask(&Request::Status)?;
@@ -135,7 +139,18 @@ pub fn cli(a: &[&str]) -> Result<()> {
                 _ => "New versions are only announced. To install one: updates install",
             });
         }
-        _ => println!("onedesk-client install | pair | status | remove <id> | updates [on | notify | off | check | install] | uninstall"),
+        ["signin", rest @ ..] => {
+            let me = std::env::current_exe()?;
+            match rest {
+                [] => {}
+                ["on"] => signin::on(&me)?,
+                ["off"] => signin::off(&me)?,
+                _ => anyhow::bail!("signin [on | off]"),
+            }
+            anyhow::ensure!(signin::possible(), "This needs a desktop with GDM, GNOME's sign-in screen.");
+            println!("{}", signin::text());
+        }
+        _ => println!("onedesk-client install | pair | status | remove <id> | signin [on | off] | updates [on | notify | off | check | install] | uninstall"),
     }
     Ok(())
 }
@@ -166,6 +181,25 @@ fn updates() -> Result<()> {
     Ok(())
 }
 
+fn restart() -> Result<()> {
+    let on = signin::is_on();
+    let more = if on {
+        "Turn this off to get the normal sign-in screen back."
+    } else {
+        "This laptop can sign you in by itself and lock the screen right away. Your PC can then unlock it, and anybody here still needs your password.\n\nThe desktop may be visible for a moment before it locks, so leave this off if others can get at this laptop and must not see it."
+    };
+    let (ok, _) = zenity(&["--question", "--no-markup", "--cancel-label=Close", if on { "--ok-label=Turn off" } else { "--ok-label=Turn on" }, &format!("--text={}\n\n{more}", signin::text())])?;
+    if ok {
+        let me = std::env::current_exe()?;
+        let t = match if on { signin::off(&me) } else { signin::on(&me) } {
+            Ok(()) => signin::text().to_string(),
+            Err(e) => format!("{e:#}"),
+        };
+        zenity(&["--info", "--no-markup", &format!("--text={t}")])?;
+    }
+    Ok(())
+}
+
 pub fn window() -> Result<()> {
     let s = match ask(&Request::Status) {
         Ok(s) => s,
@@ -177,6 +211,7 @@ pub fn window() -> Result<()> {
         .args(["--title=OneDesk", "--width=420", "--question", "--no-markup", "--ok-label=Pair with a hub", "--cancel-label=Close"])
         .arg("--extra-button=Remove a hub")
         .arg("--extra-button=Updates")
+        .args(signin::possible().then_some("--extra-button=After a restart"))
         .arg(format!("--text={}\n\n{state}\nPaired hubs: {hubs}", s.name))
         .output()?;
     if o.status.success() {
@@ -193,6 +228,8 @@ pub fn window() -> Result<()> {
         }
     } else if String::from_utf8_lossy(&o.stdout).contains("Updates") {
         updates()?;
+    } else if String::from_utf8_lossy(&o.stdout).contains("restart") {
+        restart()?;
     }
     Ok(())
 }

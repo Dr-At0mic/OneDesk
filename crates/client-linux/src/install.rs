@@ -1,5 +1,6 @@
 //! The program installs itself for the current user. No root involved.
 use anyhow::{ensure, Context, Result};
+use crate::signin;
 use common::installing::{exists, home, installed, place, Options};
 use std::path::PathBuf;
 use std::process::Command;
@@ -36,20 +37,18 @@ fn systemctl(a: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn linger(on: bool) -> bool {
-    Command::new("loginctl").arg(if on { "enable-linger" } else { "disable-linger" }).status().is_ok_and(|s| s.success())
-}
-
 pub fn install(args: &[&str]) -> Result<()> {
     ensure!(unsafe { libc::getuid() } != 0, "Run this as your normal user, without sudo.");
-    let o = Options::parse(args, &["startup", "always"])?;
+    let o = Options::parse(args, &["startup", "always", "signin"])?;
     let (unit, menu) = (unit()?, menu()?);
     let old = installed(&unit, "ExecStart");
     let renamed = installed(&home()?.join(OLD_UNIT), "ExecStart");
     let desktop = exists("gnome-shell");
     let bin = o.folder(old.as_ref().or(renamed.as_ref()).and_then(|p| Some(p.parent()?.to_path_buf())))?.join(EXE);
     let startup = o.yes("startup", "Start by itself?", true);
-    let always = startup && o.yes("always", "Also run while nobody is signed in? Servers need this.", !desktop);
+    let always = startup && o.yes("always", "Also run while nobody is signed in? Servers need this, and laptops to be reached after a restart.", true);
+    let signin = startup && desktop && signin::possible()
+        && o.yes("signin", "After a restart, sign in by itself and lock the screen? Otherwise its desktop can't be controlled until you sign in there.", signin::is_on());
     for f in [&unit, &menu] {
         std::fs::create_dir_all(f.parent().unwrap())?;
     }
@@ -84,14 +83,23 @@ pub fn install(args: &[&str]) -> Result<()> {
     if let Some(p) = old.filter(|p| *p != bin && p.file_name().is_some_and(|n| n == EXE)) {
         let _ = std::fs::remove_file(p);
     }
+    signin::moved(&bin)?;
+    if signin != signin::is_on() {
+        if let Err(e) = if signin { signin::on(&bin) } else { signin::off(&bin) } {
+            println!("{e:#}\nTo try again: \"{}\" signin {}\n", bin.display(), if signin { "on" } else { "off" });
+        }
+    }
     println!("OneDesk client is installed in {}", bin.parent().unwrap().display());
     println!("{}\n", match (startup, always) {
         (false, _) => "It runs now, but does not start by itself. To start it: systemctl --user start onedesk-client",
         (true, true) => "It starts with this computer.",
         (true, false) => "It starts whenever you sign in.",
     });
-    if always && !linger(true) {
+    if always && !signin::linger() {
         println!("To keep it running while nobody is signed in, also run:\n    sudo loginctl enable-linger {}\n", std::env::var("USER").unwrap_or("$USER".into()));
+    }
+    if desktop && signin::possible() {
+        println!("{}\n", signin::text());
     }
     let need = [("gst-launch-1.0", "gstreamer1.0-tools"), ("pw-cat", "pipewire-bin"), ("zenity", "zenity"), ("notify-send", "libnotify-bin")];
     let missing: Vec<&str> = need.iter().filter(|t| desktop && !exists(t.0)).map(|t| t.1).collect();
@@ -109,6 +117,8 @@ pub fn install(args: &[&str]) -> Result<()> {
 pub fn uninstall() -> Result<()> {
     let (unit, menu) = (unit()?, menu()?);
     let bin = installed(&unit, "ExecStart");
+    // First, because without this program nothing would lock the screen.
+    signin::forget(&std::env::current_exe()?).context("OneDesk is still installed. This computer signs in by itself, which has to be turned off first")?;
     let _ = systemctl(&["disable", "--now", "onedesk-client.service"]);
     for f in [Some(unit), Some(menu), bin.filter(|p| p.file_name().is_some_and(|n| n == EXE))].into_iter().flatten() {
         let _ = std::fs::remove_file(f);

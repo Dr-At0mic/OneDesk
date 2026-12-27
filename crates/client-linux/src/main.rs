@@ -11,6 +11,8 @@ mod desktop;
 #[cfg(target_os = "linux")]
 mod install;
 #[cfg(target_os = "linux")]
+mod signin;
+#[cfg(target_os = "linux")]
 mod sound;
 #[cfg(target_os = "linux")]
 mod term;
@@ -29,6 +31,8 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         ["window"] => admin::window(),
+        ["lock-first"] => signin::lock_first(),
+        ["signin-root", on @ ("on" | "off"), user] => signin::root(*on == "on", user),
         rest => admin::cli(rest),
     }
 }

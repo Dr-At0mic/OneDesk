@@ -77,9 +77,10 @@ The last line is for Ubuntu's firewall, and needed only if it is on. With anothe
 
     ~/.local/bin/onedesk-client pair
 
-The installer asks for the folder, whether to start by itself, and whether to run while nobody is signed in, which servers need.
-Without questions: `install --dir FOLDER --startup --always` (or `--no-startup`, `--no-always`). If it says so, also run
-`sudo loginctl enable-linger $USER`.
+The installer asks for the folder, whether to start by itself, and whether to run while nobody is signed in, which servers need,
+and laptops to be reached after a restart. On a laptop it also asks about [signing in by itself](#after-a-restart-of-a-linux-laptop).
+Without questions: `install --dir FOLDER --startup --always --signin` (or `--no-startup`, `--no-always`, `--no-signin`). If it says so,
+also run `sudo loginctl enable-linger $USER`.
 
 **3. Pair, once per laptop:** on the laptop open **OneDesk Client** and choose **Pair with a hub**.
 On the PC the laptop appears on the shelf as *Found on your network*; choose **Pair** and type the token.
@@ -103,6 +104,24 @@ start-up setting carry over. Old and new versions work with each other, so the m
 - **Sound** chooses where the laptop's sound plays: this PC only, both, the laptop only, or nowhere. **Microphone** makes the PC's microphone available on the laptop.
 - **No sound?** Open the **Sound** menu. It shows whether the laptop is playing anything, and on a Windows PC lets you choose which speakers or headphones to use.
 - On a Windows PC, Ctrl+Alt+Del and Win+L always stay with the PC, because Windows reserves them. Use *More → Lock the laptop*.
+
+## After a restart of a Linux laptop
+
+Until somebody signs in, there is no desktop to control, only a terminal. If you want to restart a laptop from far away, let it
+sign you in by itself and lock the screen right away:
+
+    ~/.local/bin/onedesk-client signin on          # or: off; without either, it says how it is set
+
+It asks for your password once, to change GDM's settings, and also makes a laptop that starts in text mode start with its desktop.
+*OneDesk Client → After a restart* does the same. After the next restart, connect and choose **Unlock the laptop**.
+
+It is off unless you turn it on, because it is a little weaker than the normal sign-in:
+
+- The desktop can be visible for a moment before it locks, and your account is running behind the lock.
+- Saved passwords stay closed until you type your password once, for example when a browser asks for it.
+- If the screen can't be locked, you are signed out again.
+
+It needs GDM, GNOME's own sign-in screen. Uninstalling turns it off again. An encrypted disk still asks for its password at the laptop.
 
 ## Microphone on Windows laptops
 
@@ -146,7 +165,7 @@ Every download is checked against a list that is signed with the maintainer's ke
 ## Good to know
 
 - A sleeping laptop can't be reached. Set it not to sleep when plugged in, and "do nothing" when the lid closes.
-- **Linux with a desktop:** the client runs while you are signed in. It can't show the sign-in or lock screen; when locked, the hub offers an **Unlock** button. A paired hub can therefore unlock that laptop without its password.
+- **Linux with a desktop:** the desktop can be controlled while you are signed in (see [After a restart](#after-a-restart-of-a-linux-laptop)). It can't show the sign-in or lock screen; when locked, the hub offers an **Unlock** button. A paired hub can therefore unlock that laptop without its password.
 - **Windows:** the sign-in screen and administrator prompts can be controlled too.
 
 ## Security
@@ -171,7 +190,7 @@ Programs you build yourself still update to this project's releases. For your ow
 
 After changing dependencies, run `python tools/notices.py` to update the list of their licenses.
 
-`crates/hub/examples/e2e.rs` tests a real client end to end.
+`crates/hub/examples/e2e.rs` tests a real client end to end. Two tests that change how a computer starts run on GitHub, under *Actions*.
 
 ## Contributing
 

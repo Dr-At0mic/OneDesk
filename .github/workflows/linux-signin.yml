@@ -1,0 +1,27 @@
+name: Linux client signs in and locks
+
+# Needs a computer where GDM may sign somebody in, so it runs on GitHub's.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['test/**']
+
+permissions:
+  contents: read
+
+jobs:
+  signin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GNOME and build
+        run: |
+          (sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            gdm3 gnome-shell ubuntu-session gnome-session dbus-user-session) > apt.log 2>&1 &
+          rustup target add x86_64-unknown-linux-musl
+          CC_x86_64_unknown_linux_musl=gcc CFLAGS_x86_64_unknown_linux_musl="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" \
+            cargo build --profile quick -p client-linux --target x86_64-unknown-linux-musl
+          wait %1 || { tail -30 apt.log; exit 1; }
+      - name: Test
+        run: sudo GITHUB_ACTIONS=true bash tools/test-linux-signin.sh target/x86_64-unknown-linux-musl/quick/onedesk-client-linux
