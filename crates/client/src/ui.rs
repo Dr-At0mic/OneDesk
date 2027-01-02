@@ -51,7 +51,7 @@ impl eframe::App for App {
             };
             ui.heading(&st.name);
             match &st.connected {
-                Some(h) => ui.colored_label(Color32::from_rgb(230, 160, 60), format!("Being controlled by {h}")),
+                Some(h) => ui.colored_label(Color32::from_rgb(230, 160, 60), format!("Being {} by {h}", if st.watching { "watched" } else { "controlled" })),
                 None => ui.weak("Ready. Nobody is connected."),
             };
             ui.add_space(16.0);

@@ -179,8 +179,21 @@ fn on_key(e: hook::Event) {
             wake();
         }
         #[cfg(target_os = "linux")]
-        (hook::Event::Dropped(f), Some(s)) => s.push(f, false),
+        (hook::Event::Dropped(f), Some(s)) => dropped(&s, f),
         _ => {}
+    }
+}
+
+/// Files dropped on the window go to the laptop in front, unless its screen is only watched.
+fn dropped(s: &Arc<Session>, files: Vec<std::path::PathBuf>) {
+    let screen = {
+        let d = DESK.lock().unwrap();
+        d.tabs.iter().any(|t| t.key == d.front && t.term.is_none())
+    };
+    if screen && s.view_only() {
+        s.notice("You are only watching. Take control to send files.");
+    } else {
+        s.push(files, false);
     }
 }
 
@@ -189,10 +202,10 @@ fn key() -> u64 {
     N.fetch_add(1, Relaxed)
 }
 
-fn connect(id: &str) -> anyhow::Result<Arc<Session>> {
+fn connect(id: &str, view_only: bool) -> anyhow::Result<Arc<Session>> {
     let cfg = Config::load()?;
     let d = cfg.devices.iter().find(|d| d.id() == id).cloned().ok_or_else(|| anyhow::anyhow!("Unknown device"))?;
-    Ok(Session::start(d, cfg.keys()?, wake))
+    Ok(Session::start(d, cfg.keys()?, view_only, wake))
 }
 
 /// The hub with its shelves.
@@ -258,7 +271,7 @@ pub fn run(background: bool) -> anyhow::Result<()> {
 pub fn solo(id: &str) -> anyhow::Result<()> {
     #[cfg(windows)]
     common::audio::set_output(&Config::load()?.output);
-    let s = connect(id)?;
+    let s = connect(id, false)?;
     let title = format!("{} - OneDesk", s.device.lock().unwrap().name);
     let k = key();
     {
@@ -398,8 +411,8 @@ impl Shell {
         Self::add(Tab { key: key(), s: s.clone(), term: Some(Terminal::open(s.clone(), id)) });
     }
 
-    /// From the shelves.
-    fn control(&mut self, id: &str) {
+    /// From the shelves. `watch`: only watch it, or control it; None leaves an open one as it is.
+    fn control(&mut self, id: &str, watch: Option<bool>) {
         let old = {
             let mut d = DESK.lock().unwrap();
             let t = d.tabs.iter().find(|t| t.s.device.lock().unwrap().id() == id).cloned();
@@ -408,11 +421,19 @@ impl Shell {
             }
             t
         };
+        if let (Some(t), Some(w)) = (&old, watch) {
+            t.s.set_view_only(w);
+            let desktop = t.s.caps.lock().unwrap().as_ref().is_none_or(|c| c.desktop);
+            if t.term.is_some() && (w || desktop) {
+                // A terminal is in front, but the screen was asked for.
+                self.screen(t);
+            }
+        }
         match old {
             Some(t) if matches!(*t.s.state.lock().unwrap(), State::Ended(_)) => {}
             Some(_) => return,
             None => {
-                match connect(id) {
+                match connect(id, watch == Some(true)) {
                     Ok(s) => Self::add(Tab { key: key(), s, term: None }),
                     Err(e) => {
                         if let Some(h) = &self.home {
@@ -432,7 +453,7 @@ impl Shell {
         let Some(old) = DESK.lock().unwrap().tabs.iter().find(|t| t.key == k).map(|t| t.s.clone()) else { return };
         let id = old.device.lock().unwrap().id();
         old.end();
-        let s = match connect(&id) {
+        let s = match connect(&id, old.view_only()) {
             Ok(s) => s,
             Err(e) => return old.notice(format!("{e:#}")),
         };
@@ -478,17 +499,21 @@ impl Shell {
             (Act::Close { end }, _) => self.close(k, end),
             (Act::Again, _) => self.again(),
             (Act::Terminal, Some(t)) => Self::terminal(&t.s),
-            (Act::Screen, Some(t)) => {
-                let mut d = DESK.lock().unwrap();
-                match d.tabs.iter().find(|x| x.term.is_none() && Arc::ptr_eq(&x.s, &t.s)).map(|x| x.key) {
-                    Some(k) => d.front = k,
-                    None => {
-                        drop(d);
-                        Self::add(Tab { key: key(), s: t.s, term: None });
-                    }
-                }
-            }
+            (Act::Screen, Some(t)) => self.screen(&t),
+            (Act::Watch(on), Some(t)) => t.s.set_view_only(on),
             _ => {}
+        }
+    }
+
+    /// Brings the screen that belongs to a tab to the front.
+    fn screen(&mut self, t: &Tab) {
+        let mut d = DESK.lock().unwrap();
+        match d.tabs.iter().find(|x| x.term.is_none() && Arc::ptr_eq(&x.s, &t.s)).map(|x| x.key) {
+            Some(k) => d.front = k,
+            None => {
+                drop(d);
+                Self::add(Tab { key: key(), s: t.s.clone(), term: None });
+            }
         }
     }
 
@@ -519,7 +544,7 @@ impl Shell {
             }
             // A server has no screen to show: its terminals come up instead.
             let caps = t.s.caps.lock().unwrap().clone();
-            if let Some(c) = caps.filter(|c| !c.desktop && c.terminal && t.s.pictures.load(Relaxed) == 0) {
+            if let Some(c) = caps.filter(|c| !t.s.view_only() && !c.desktop && c.terminal && t.s.pictures.load(Relaxed) == 0) {
                 let mut d = DESK.lock().unwrap();
                 let taken: Vec<u16> = d.tabs.iter().filter(|x| Arc::ptr_eq(&x.s, &t.s)).filter_map(|x| Some(x.term.as_ref()?.id)).collect();
                 let mut ids: Vec<u16> = c.running.into_iter().filter(|i| !taken.contains(i)).collect();
@@ -625,7 +650,9 @@ impl Shell {
                 let title = x.title.lock().unwrap().clone();
                 name = if title.is_empty() { format!("{name} terminal {}", x.id) } else { title };
             }
+            let watching = t.term.is_none() && t.s.view_only();
             let (col, state) = match &*t.s.state.lock().unwrap() {
+                State::Live if watching => (LED, "Watching only"),
                 State::Live => (LED, "Connected"),
                 State::Connecting => (BAR.quiet, "Connecting"),
                 State::Retrying(_) => (BAR.action, "Reconnecting"),
@@ -641,6 +668,8 @@ impl Shell {
             let mark = pos2(r.left() + 16.0, y);
             if t.term.is_some() {
                 icon(ui.painter(), Rect::from_center_size(mark, vec2(15.0, 15.0)), Icon::Terminal, col, false);
+            } else if watching {
+                icon(ui.painter(), Rect::from_center_size(mark, vec2(17.0, 17.0)), Icon::Eye, col, false);
             } else {
                 ui.painter().circle_filled(mark, 4.0, col);
             }
@@ -784,7 +813,9 @@ impl eframe::App for Shell {
         }
         // Keys go to the screen in front. The session that had them lets go of everything.
         let now = front.as_ref().map(|t| t.s.clone());
-        let grab = focused && screen.is_some();
+        // Watching leaves the keyboard to this PC.
+        let hands = screen.as_ref().is_some_and(|s| !s.view_only());
+        let grab = focused && hands;
         let old = std::mem::replace(&mut *ACTIVE.lock().unwrap(), now.clone());
         let same = match (&old, &now) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -802,7 +833,7 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         hook::target(if grab { self.handle } else { 0 });
         #[cfg(target_os = "linux")]
-        hook::grab(grab, screen.is_some());
+        hook::grab(grab, hands);
 
         let title = match (&front, &self.home) {
             (Some(t), Some(_)) => format!("{} - OneDesk", t.s.device.lock().unwrap().name),
@@ -813,9 +844,10 @@ impl eframe::App for Shell {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
         }
-        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if let (Some(s), false) = (&now, dropped.is_empty()) {
-            s.push(dropped, false);
+        let files: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let watching = screen.as_ref().is_some_and(|s| s.view_only());
+        if let (Some(s), false) = (&now, files.is_empty()) {
+            dropped(s, files);
         }
 
         #[cfg(target_os = "linux")]
@@ -846,14 +878,14 @@ impl eframe::App for Shell {
             // The tab may just have been closed; its last frame is gone then.
             let mut open = None;
             if let Some(h) = &mut self.home {
-                h.connected = self.views.iter().map(|v| (v.tab.s.device.lock().unwrap().id(), v.tab.s.live_now())).collect();
+                h.connected = self.views.iter().map(|v| (v.tab.s.device.lock().unwrap().id(), v.tab.s.live_now(), v.tab.s.view_only())).collect();
                 open = h.show(ctx);
             }
             if h_quit(&mut self.home) {
                 asked(Ask::Quit);
             }
-            if let Some(id) = open {
-                self.control(&id);
+            if let Some((id, watch)) = open {
+                self.control(&id, watch);
                 ctx.request_repaint();
             }
             return;
@@ -885,7 +917,7 @@ impl eframe::App for Shell {
         if let Some(a) = self.view().and_then(|v| v.overlays(ctx)) {
             self.act(ctx, a);
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        if !watching && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             egui::Window::new("drop").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.heading("Drop to send to the Downloads folder there");
                 ui.label(quiet(&BAR, self.title.trim_end_matches(" - OneDesk")));
@@ -899,11 +931,11 @@ impl eframe::App for Shell {
             // The real pointer is elsewhere while checks click.
             i.events.retain(|e| !matches!(e, Event::PointerGone));
         }
-        let Some(term) = self.view().map(|v| v.tab.term.is_some()) else { return };
+        let Some((term, watching)) = self.view().map(|v| (v.tab.term.is_some(), v.tab.s.view_only())) else { return };
         let typed = |e: &Event| matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::Ime(_));
         let (keys, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(typed);
         i.events = rest;
-        if !term {
+        if !term && !watching {
             return; // the keyboard hook has sent them already
         }
         for e in keys {
@@ -915,7 +947,8 @@ impl eframe::App for Shell {
                         SWITCH.fetch_add(if key == Key::PageDown { 1 } else { -1 }, Relaxed);
                     }
                 }
-                e => self.keys.push(e),
+                e if term => self.keys.push(e),
+                _ => {}
             }
         }
     }

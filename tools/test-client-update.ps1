@@ -29,6 +29,9 @@ foreach ($v in 'old', 'new') {
     Cargo build -q --profile quick -p setup
     Copy-Item target\quick\setup.exe "$t\$v\OneDeskClient-Setup.exe"
 }
+Remove-Item Env:CH_KIND, Env:CH_PAYLOAD, Env:ONEDESK_TEST_VERSION
+Cargo build -q --profile quick -p hub --example watch
+Copy-Item target\quick\examples\watch.exe $t
 function Publish($version) {
     Copy-Item "$t\new\OneDeskClient-Setup.exe" $www -Force
     $l = & target\debug\examples\sign.exe "$t\key" $version "$www\OneDeskClient-Setup.exe"
@@ -68,6 +71,15 @@ try {
     $id = (Get-Process onedesk-client | Sort-Object Id | ForEach-Object Id) -join ','
     Start-Sleep 25
     Check (((Get-Process onedesk-client | Sort-Object Id | ForEach-Object Id) -join ',') -eq $id) 'it stays there and does not update again'
+
+    # Watching without control, over a real connection.
+    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'OneDeskClient', 'InOut')
+    $pipe.Connect(5000)
+    $ask = [Text.Encoding]::UTF8.GetBytes("`"NewToken`"`n"); $pipe.Write($ask, 0, $ask.Length); $pipe.Flush()
+    $token = ((New-Object IO.StreamReader $pipe).ReadLine() | ConvertFrom-Json).token[0]
+    $pipe.Dispose()
+    & "$t\watch.exe" 127.0.0.1:47820 $token
+    Check ($LASTEXITCODE -eq 0) 'watching shows the screen and changes nothing'
 
     Start-Process "$env:ProgramFiles\OneDesk Client\uninstall.exe" '/S', '--uninstall' -Wait
     Check (Until 20 { -not (Test-Path "$env:ProgramFiles\OneDesk Client") }) 'uninstalling removes the program'

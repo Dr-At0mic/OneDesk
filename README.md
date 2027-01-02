@@ -19,10 +19,13 @@ The PC you sit at runs the **hub**. Every machine you control runs the **client*
 The machines and names in these are made up.
 
 <p align="center">
-  <img src="assets/images/laptops.png" width="820" alt="The start page: paired laptops on a shelf, two connected with their lids open and one that is off">
+  <img src="assets/images/laptops.png" width="820" alt="The start page: three laptops on a shelf, each with the buttons Control and Watch; one is off">
 </p>
 <p align="center">
   <img src="assets/images/laptop-in-a-tab.png" width="820" alt="A Linux laptop's desktop, controlled in a tab">
+</p>
+<p align="center">
+  <img src="assets/images/watching.png" width="820" alt="The same laptop, only watched: the toolbar offers Take control">
 </p>
 <p align="center">
   <img src="assets/images/server-terminal.png" width="820" alt="A server without a desktop, opened as a terminal in a tab">
@@ -94,6 +97,7 @@ start-up setting carry over. Old and new versions work with each other, so the m
 
 - An open lid means the laptop can be reached, a closed one that it is asleep, off or elsewhere. The lid shows the laptop's last screen; that small picture is kept on the PC until you remove the laptop.
 - **Control** opens the laptop in a tab. All keys go to it while its tab is in front, including Win and Alt+Tab.
+- **Watch** shows the laptop's screen and plays its sound, and nothing else. Your keyboard, mouse, clipboard, microphone and files stay with your PC, so you can look on while somebody works there. An eye marks the tab. **Take control** and **Watch only** in the toolbar switch at any time, without connecting again.
 - **Tabs:** open as many laptops as you like. **Ctrl+Alt+PgUp / PgDn** switches between them. Only the tab in front sends pictures.
 - **Terminal** opens a terminal on a Linux laptop or server, and more of them. What runs there keeps running when you disconnect.
 - **Background:** closing the window keeps the laptops connected, and their sound playing. Open it again from its icon near the clock, or by starting it again. To quit, right-click the icon, or use the bottom of the settings page.
@@ -172,9 +176,9 @@ Every download is checked against a list that is signed with the maintainer's ke
 
 - Every connection is encrypted and both sides are verified (Noise protocol, keys pinned at pairing).
 - Clients answer private (local) addresses only; the Windows firewall rule allows the local subnet only.
-- A paired hub has full control of the laptop. Remove it any time in OneDesk Client.
+- A paired hub has full control of the laptop whenever it wants. **Watch** protects against slips, not against the hub. Remove a hub any time in OneDesk Client.
 - The hub's own key is encrypted for your account on Windows. On Linux it is a file only your user can read, in `~/.config/onedesk-hub`.
-- The laptop shows a notification when a hub connects.
+- The laptop shows a notification when a hub starts to control or watch it.
 - Whoever has the maintainer's signing key could update every machine that has automatic updates on. If that worries you, switch them off and install by hand.
 
 ## Build

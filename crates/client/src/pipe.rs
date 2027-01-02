@@ -36,6 +36,9 @@ pub struct Status {
     pub hubs: Vec<Hub>,
     pub token: Option<(String, u64)>,
     pub connected: Option<String>,
+    /// It only watches.
+    #[serde(default)]
+    pub watching: bool,
     pub virtual_mic: bool,
     #[serde(default)]
     pub update: State,
@@ -102,6 +105,7 @@ fn answer(a: &Agent, f: File) -> Result<()> {
         hubs: a.cfg.lock().unwrap().hubs.clone(),
         token: a.token(),
         connected: a.current.lock().unwrap().as_ref().map(|c| c.0.clone()),
+        watching: a.mode.load(std::sync::atomic::Ordering::Relaxed) == common::proto::mode::WATCH,
         virtual_mic: common::audio::has_virtual_mic(),
         update: a.updates.get().context("not ready")?.ask(&q),
     };

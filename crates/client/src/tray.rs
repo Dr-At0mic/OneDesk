@@ -1,5 +1,7 @@
 //! Notification area icon, so it is always visible when a hub is in control.
 use crate::agent::Agent;
+use common::proto::mode;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::{w, PCWSTR};
@@ -28,14 +30,20 @@ pub fn start(a: Arc<Agent>) {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&m);
             }
-            let now = a.current.lock().unwrap().as_ref().map(|c| c.0.clone());
+            let now = a.current.lock().unwrap().as_ref().map(|c| (c.0.clone(), a.mode.load(Relaxed)));
+            if now.as_ref().is_some_and(|n| n.1 == mode::UNKNOWN) {
+                // The hub is about to say what it does.
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             if !shown || last != now {
                 n.uFlags = NIF_ICON | NIF_TIP;
                 match &now {
-                    Some(hub) => {
-                        copy(&mut n.szTip, &format!("OneDesk: controlled by {hub}"));
+                    Some((hub, m)) => {
+                        let (did, does) = if *m == mode::WATCH { ("watched", "watching") } else { ("controlled", "controlling") };
+                        copy(&mut n.szTip, &format!("OneDesk: {did} by {hub}"));
                         copy(&mut n.szInfoTitle, "OneDesk");
-                        copy(&mut n.szInfo, &format!("{hub} is now controlling this computer"));
+                        copy(&mut n.szInfo, &format!("{hub} is now {does} this computer"));
                         n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
                         n.uFlags |= NIF_INFO;
                     }

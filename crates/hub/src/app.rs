@@ -48,11 +48,11 @@ pub struct Home {
     pairing: Option<Pairing>,
     remove: Option<String>,
     rename: Option<(String, String)>,
-    /// Laptops with an open tab, by id, and whether they are connected right now.
-    pub connected: Vec<(String, bool)>,
+    /// Laptops with an open tab, by id, and whether they are connected right now and only watched.
+    pub connected: Vec<(String, bool, bool)>,
     /// The user wants to leave for good.
     pub quit: bool,
-    want: Option<String>,
+    want: Option<(String, Option<bool>)>,
     startup: bool,
     closed: Arc<AtomicBool>,
     /// Last picture of each laptop and when its file was written.
@@ -152,8 +152,8 @@ impl Home {
 }
 
 impl Home {
-    /// Returns the laptop to control, if one was chosen.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<String> {
+    /// Returns the laptop to open, if one was chosen, and whether only to watch it.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<(String, Option<bool>)> {
         ctx.request_repaint_after(Duration::from_secs(1));
         let paired = self.sh.lock().unwrap().paired.take();
         if let Some(d) = paired {
@@ -313,7 +313,8 @@ impl Home {
 
     fn mine(&mut self, ui: &mut egui::Ui, p: &Palette, spot: Rect, d: &Device, online: bool) {
         let id = d.id();
-        let live = self.connected.iter().find(|c| c.0 == id).map(|c| c.1);
+        let tab = self.connected.iter().find(|c| c.0 == id).cloned();
+        let live = tab.as_ref().map(|c| c.1);
         let open = live.is_some();
         let word = if open { "Show" } else { "Control" };
         // The lid lifts when the laptop comes online and closes when it leaves.
@@ -323,24 +324,33 @@ impl Home {
             ui.painter().circle_filled(pos2(spot.right() - 12.0, spot.bottom() - 6.5), 2.4, LED);
         }
         let hit = ui.interact(lid, ui.id().with((&id, "lid")), if online || open { Sense::click() } else { Sense::hover() });
-        let mut go = false;
+        // Some(None): an open one is shown as it is.
+        let mut go = None;
         if (online || open) && lift > 0.9 {
             let hot = ui.ctx().animate_bool(hit.id, hit.hovered());
             if hot > 0.0 {
                 ui.painter().rect_filled(lid.shrink(7.0), 2.0, p.action.gamma_multiply(0.82 * hot));
                 ui.painter().text(lid.center(), Align2::CENTER_CENTER, word, head(20.0), p.on_action.gamma_multiply(hot));
             }
-            go = hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                go = Some((!open).then_some(false));
+            }
         }
         if self.rename.as_ref().is_some_and(|r| r.0 == d.key) {
             self.renaming(ui, p);
             return;
         }
         ui.label(RichText::new(&d.name).font(head(18.0)));
-        ui.label(quiet(p, if live == Some(true) { "Connected" } else if open { "Reconnecting" } else if online { "Ready" } else { "Asleep, off, or on another network" }));
+        ui.label(quiet(p, if live == Some(true) { if tab.is_some_and(|t| t.2) { "Connected, watching only" } else { "Connected" } } else if open { "Reconnecting" } else if online { "Ready" } else { "Asleep, off, or on another network" }));
         ui.horizontal(|ui| {
-            go |= ui.add_enabled(online || open, primary(p, word)).clicked();
-            if ui.add_enabled_ui(online, |ui| tool(ui, p, Icon::Files, "Send files", None)).inner.clicked() {
+            if ui.add_enabled(online || open, primary(p, "Control")).on_hover_text("Use it with your keyboard and mouse").clicked() {
+                go = Some(Some(false));
+            }
+            let r = ui.add_enabled_ui(online || open, |ui| tool(ui, p, Icon::Eye, "Watch", None)).inner;
+            if r.on_hover_text("Only see its screen and hear its sound").clicked() {
+                go = Some(Some(true));
+            }
+            if ui.add_enabled_ui(online, |ui| tool(ui, p, Icon::Files, "", None)).inner.on_hover_text("Send files").clicked() {
                 self.send_files(d, ui.ctx());
             }
             let r = tool(ui, p, Icon::More, "", None).on_hover_text("More");
@@ -355,15 +365,15 @@ impl Home {
                     self.rename = Some((d.key.clone(), d.name.clone()));
                 }
                 if !online && !open && ui.button("Try to connect anyway").clicked() {
-                    go = true;
+                    go = Some(Some(false));
                 }
                 if ui.button("Remove…").clicked() {
                     self.remove = Some(d.key.clone());
                 }
             });
         });
-        if go {
-            self.want = Some(id);
+        if let Some(watch) = go {
+            self.want = Some((id, watch));
         }
     }
 

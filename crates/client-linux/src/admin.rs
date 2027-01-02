@@ -26,6 +26,9 @@ pub struct Status {
     pub hubs: Vec<Hub>,
     pub token: Option<(String, u64)>,
     pub connected: Option<String>,
+    /// "controlled" or "watched" by it.
+    #[serde(default)]
+    pub doing: String,
     pub update: State,
 }
 
@@ -64,11 +67,13 @@ fn answer(a: &Agent, s: UnixStream) -> Result<()> {
         Request::Update(q) => q,
         _ => Ask::Status,
     };
+    let now = a.current.lock().unwrap().as_ref().map(|c| (c.name.clone(), c.doing()));
     let st = Status {
         name: common::computer_name(),
         hubs: a.cfg.lock().unwrap().hubs.clone(),
         token: a.token(),
-        connected: a.current.lock().unwrap().as_ref().map(|c| c.name.clone()),
+        connected: now.as_ref().map(|n| n.0.clone()),
+        doing: now.map_or("", |n| n.1).into(),
         update: a.updates.get().context("not ready")?.ask(&q),
     };
     writeln!(&s, "{}", serde_json::to_string(&st)?)?;
@@ -91,7 +96,7 @@ pub fn cli(a: &[&str]) -> Result<()> {
         }
         ["status"] => {
             let s = ask(&Request::Status)?;
-            println!("{}: {}", s.name, s.connected.map_or("nobody connected".into(), |c| format!("controlled by {c}")));
+            println!("{}: {}", s.name, s.connected.map_or("nobody connected".into(), |c| format!("{} by {c}", s.doing)));
             for h in s.hubs {
                 println!("  paired hub: {}  ({})", h.name, &h.key[..16]);
             }
@@ -205,7 +210,7 @@ pub fn window() -> Result<()> {
         Ok(s) => s,
         Err(e) => return zenity(&["--error", "--no-markup", &format!("--text={e:#}")]).map(drop),
     };
-    let state = s.connected.map_or("Ready. Nobody is connected.".into(), |c| format!("Being controlled by {c}."));
+    let state = s.connected.map_or("Ready. Nobody is connected.".into(), |c| format!("Being {} by {c}.", s.doing));
     let hubs = if s.hubs.is_empty() { "none".into() } else { s.hubs.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", ") };
     let o = Command::new("zenity")
         .args(["--title=OneDesk", "--width=420", "--question", "--no-markup", "--ok-label=Pair with a hub", "--cancel-label=Close"])

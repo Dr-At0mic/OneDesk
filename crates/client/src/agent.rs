@@ -1,7 +1,7 @@
 //! The part that does the work: accepts the hub, streams the screen, injects input.
 use crate::capture::{monitors, Capture, Grab};
 use crate::config::{Config, Hub};
-use crate::cursor::CursorWatch;
+use crate::cursor::{self, CursorWatch};
 use crate::desktop::Follower;
 use crate::input::Injector;
 use crate::user::User;
@@ -15,7 +15,7 @@ use common::secure::{self, Accepted, Conn, Receiver, Sender};
 use common::video::{Encoder, Nv12};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,8 +31,10 @@ pub struct Token {
 pub struct Agent {
     pub cfg: Mutex<Config>,
     pub token: Mutex<Option<Token>>,
-    /// Name of the hub in control, its key, and a handle to disconnect it.
+    /// Name of the connected hub, its key, and a handle to disconnect it.
     pub current: Mutex<Option<(String, Vec<u8>, TcpStream, Arc<AtomicBool>)>>,
+    /// What it does here, one of `proto::mode`.
+    pub mode: AtomicU8,
     /// Present hub's outgoing side and version.
     out: Mutex<Option<(Arc<Mutex<Sender>>, u32)>>,
     clip: Mutex<Option<Clipboard>>,
@@ -115,6 +117,7 @@ pub fn run() -> Result<()> {
         clip: Mutex::new(None),
         offer: Mutex::new((0, vec![])),
         clip_out: Mutex::new(None),
+        mode: AtomicU8::new(mode::CONTROL),
         conns: AtomicUsize::new(0),
         work: AtomicUsize::new(0),
         updates: OnceLock::new(),
@@ -284,6 +287,8 @@ struct Shared {
     monitor: AtomicUsize,
     mbps: AtomicUsize,
     key: AtomicBool,
+    /// The hub only watches.
+    watched: AtomicBool,
     paused: AtomicBool,
     acks: Mutex<Vec<(u32, Instant)>>,
     list: Mutex<Vec<Monitor>>,
@@ -336,7 +341,12 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
     }
     let tx = Arc::new(Mutex::new(tx));
     // The newest connection wins; the previous one is closed.
-    let old = a.current.lock().unwrap().replace((name, peer_key, tcp, stop.clone()));
+    let old = {
+        let mut c = a.current.lock().unwrap();
+        // Newer hubs say at once whether they only watch.
+        a.mode.store(if version >= 3 { mode::UNKNOWN } else { mode::CONTROL }, Relaxed);
+        c.replace((name, peer_key, tcp, stop.clone()))
+    };
     let out = a.out.lock().unwrap().replace((tx.clone(), version));
     if let Some((_, _, s, st)) = old {
         st.store(true, Relaxed);
@@ -356,11 +366,15 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
         monitor: AtomicUsize::new(0),
         mbps: AtomicUsize::new(30),
         key: AtomicBool::new(false),
+        watched: AtomicBool::new(false),
         paused: AtomicBool::new(false),
         acks: Mutex::new(vec![]),
         list: Mutex::new(monitors()),
     });
     tx.lock().unwrap().send(&ToHub::Welcome { name: common::computer_name(), virtual_mic: audio::has_virtual_mic() })?;
+    if version >= 3 {
+        tx.lock().unwrap().send(&ToHub::CanWatch)?;
+    }
     if version >= 2 {
         tx.lock().unwrap().send(&ToHub::Caps(Caps { desktop: true, ..Default::default() }))?;
     }
@@ -403,6 +417,15 @@ fn control(a: &Arc<Agent>, tx: &Mutex<Sender>, rx: &mut Receiver, sh: &Shared, m
     inj.nudge();
     loop {
         match rx.recv::<ToClient>()? {
+            m if m.controls() && sh.watched.load(Relaxed) => {}
+            ToClient::Watch(on) => {
+                inj.release_all();
+                sh.watched.store(on, Relaxed);
+                let cur = a.current.lock().unwrap();
+                if cur.as_ref().is_some_and(|c| Arc::ptr_eq(&c.3, &sh.stop)) {
+                    a.mode.store(if on { mode::WATCH } else { mode::CONTROL }, Relaxed);
+                }
+            }
             ToClient::Key { scan, ext, down } => inj.key(scan, ext, down),
             ToClient::MouseMove { x, y } => {
                 let m = sh.list.lock().unwrap().get(sh.monitor.load(Relaxed)).cloned();
@@ -442,7 +465,7 @@ fn stream(tx: &Mutex<Sender>, sh: &Shared) -> Result<()> {
     }
     let send = |m: &ToHub| tx.lock().unwrap().send(m);
     let mut follow = Follower::default();
-    let mut cursor = CursorWatch::default();
+    let mut shape = CursorWatch::default();
     let mut cap: Option<(Capture, usize)> = None;
     let mut enc: Option<Encoder> = None;
     let mut pic = Nv12::default();
@@ -453,6 +476,7 @@ fn stream(tx: &Mutex<Sender>, sh: &Shared) -> Result<()> {
     let (mut rate, mut max_rate) = (30usize, 30usize);
     let (mut checked, mut sent) = (Instant::now() - Duration::from_secs(9), Instant::now());
     let mut allow_hw = true;
+    let (mut told, mut looked) = (None, Instant::now());
     while !sh.stop.load(Relaxed) {
         if checked.elapsed() > Duration::from_millis(150) {
             checked = Instant::now();
@@ -469,8 +493,20 @@ fn stream(tx: &Mutex<Sender>, sh: &Shared) -> Result<()> {
                 cap = None;
             }
         }
-        if let Some(c) = cursor.poll() {
+        if let Some(c) = shape.poll() {
             send(&c)?;
+        }
+        // A hub that only watches does not know where the pointer is.
+        if !sh.watched.load(Relaxed) {
+            told = None;
+        } else if !sh.paused.load(Relaxed) && looked.elapsed() >= Duration::from_millis(8) {
+            looked = Instant::now();
+            let at = announced.as_ref().and_then(|(l, s)| cursor::place(l.get(*s)?));
+            if at.is_some() && at != told {
+                told = at;
+                let (x, y) = at.unwrap();
+                send(&ToHub::CursorAt { x, y })?;
+            }
         }
         // Acknowledgements tell how the network copes.
         for (ack, at) in std::mem::take(&mut *sh.acks.lock().unwrap()) {

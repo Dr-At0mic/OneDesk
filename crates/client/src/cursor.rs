@@ -1,5 +1,5 @@
 //! Reads the shape of the mouse pointer so the hub can draw it without delay.
-use common::proto::ToHub;
+use common::proto::{Monitor, ToHub};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -25,6 +25,14 @@ impl CursorWatch {
             shape(HICON(ci.hCursor.0))
         }
     }
+}
+
+/// Where the pointer is within a monitor; outside 0..1 on another one.
+pub fn place(m: &Monitor) -> Option<(f32, f32)> {
+    let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut ci).ok()? };
+    let part = |p: i32, at: i32, size: u32| (p - at) as f32 / size.max(1) as f32;
+    Some((part(ci.ptScreenPos.x, m.x, m.w), part(ci.ptScreenPos.y, m.y, m.h)))
 }
 
 unsafe fn pixels(b: HBITMAP, w: i32, h: i32) -> Option<Vec<u8>> {

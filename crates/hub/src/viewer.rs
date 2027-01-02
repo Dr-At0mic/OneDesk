@@ -25,6 +25,8 @@ pub enum Act {
     Fullscreen,
     Terminal,
     Screen,
+    /// Only watch the laptop, or control it.
+    Watch(bool),
     /// Connect once more.
     Again,
     /// Close this tab. For terminals: end what runs in it too.
@@ -99,7 +101,9 @@ impl View {
         }
         let r = tool(ui, p, Icon::More, "", None).on_hover_text("More");
         self.popup(ui, &r, "more", |me, ui| act = me.more(ui).or(act));
-        if caps.desktop {
+        // Terminals are always for working in.
+        let watching = s.view_only() && self.tab.term.is_none();
+        if caps.desktop && !watching {
             let ready = s.virtual_mic.load(Relaxed);
             let mic = s.mic.load(Relaxed) && ready;
             let r = ui.add_enabled_ui(ready, |ui| tool(ui, p, Icon::Mic, l("Microphone"), Some(mic))).inner;
@@ -108,8 +112,15 @@ impl View {
                 s.mic.store(!mic, Relaxed);
                 self.save();
             }
+        }
+        if caps.desktop {
             let r = tool(ui, p, Icon::Sound, l("Sound"), Some(s.sound.load(Relaxed))).on_hover_text("Where the laptop's sound plays");
             self.popup(ui, &r, "sound", |me, ui| me.sound(ui));
+        }
+        if watching {
+            self.monitors(ui, p);
+            let r = ui.add(primary(p, "Take control")).on_hover_text("You are only watching: your keyboard, mouse and clipboard do nothing on the laptop");
+            return if r.clicked() { Some(Act::Watch(false)) } else { act };
         }
         let r = tool(ui, p, Icon::Files, l("Send files"), None).on_hover_text("Or drop files on this window, or copy here and paste there");
         self.popup(ui, &r, "files", |me, ui| {
@@ -135,6 +146,15 @@ impl View {
             }
             return act;
         }
+        if tool(ui, p, Icon::Eye, l("Watch only"), None).on_hover_text("Keep the screen and sound, without your keyboard, mouse and clipboard").clicked() {
+            act = Some(Act::Watch(true));
+        }
+        self.monitors(ui, p);
+        act
+    }
+
+    fn monitors(&self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
+        let s = &self.tab.s;
         let (mons, cur) = s.monitors.lock().unwrap().clone();
         if mons.len() > 1 {
             for (i, m) in mons.iter().enumerate().rev() {
@@ -143,7 +163,6 @@ impl View {
                 }
             }
         }
-        act
     }
 
     fn popup(&mut self, ui: &mut egui::Ui, r: &egui::Response, id: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
@@ -189,6 +208,9 @@ impl View {
                 s.device.lock().unwrap().mbps = m;
                 self.save();
             }
+        }
+        if s.view_only() {
+            return None;
         }
         ui.separator();
         if tool(ui, &BAR, Icon::Lock, "Lock the laptop", None).clicked() {
@@ -284,10 +306,28 @@ impl View {
                 g.draw(gl);
             })),
         });
-        self.input(ui, rect);
+        self.shape(ui);
+        if self.tab.s.view_only() {
+            self.pressed = false;
+            self.wheel = egui::Vec2::ZERO;
+            self.theirs(ui, rect, dim);
+        } else {
+            self.input(ui, rect);
+        }
     }
 
-    fn input(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// The pointer of whoever works at the laptop, unless it is part of the picture.
+    fn theirs(&self, ui: &egui::Ui, rect: Rect, dim: egui::Vec2) {
+        let Some((x, y)) = *self.tab.s.pointer_at.lock().unwrap() else { return };
+        let (Some((t, hot)), true) = (&self.pointer, (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) else { return };
+        // As large as the picture shows everything else.
+        let k = rect.size() / dim;
+        let r = Rect::from_min_size(rect.min + vec2(x, y) * rect.size() - *hot * k, t.size_vec2() * k);
+        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+
+    /// Loads the laptop's pointer when it has changed.
+    fn shape(&mut self, ui: &egui::Ui) {
         let gen = self.tab.s.pointer_gen.load(Relaxed);
         if gen != self.pointer_gen {
             self.pointer_gen = gen;
@@ -296,6 +336,9 @@ impl View {
                 (ui.ctx().load_texture("pointer", img, egui::TextureOptions::LINEAR), vec2(p.hot.0 as f32, p.hot.1 as f32))
             });
         }
+    }
+
+    fn input(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let on_screen = |p| rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id());
         let ctx = ui.ctx().clone();
         for e in ctx.input(|i| i.events.clone()) {
@@ -349,18 +392,27 @@ impl View {
             egui::Window::new("locked").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.heading("The laptop is locked");
                 ui.label("Ubuntu does not show its lock screen remotely.");
-                if ui.add(primary(&BAR, "Unlock the laptop")).clicked() {
+                if self.tab.s.view_only() {
+                    ui.label("Take control to unlock it.");
+                    if ui.add(primary(&BAR, "Take control")).clicked() {
+                        act = Some(Act::Watch(false));
+                    }
+                } else if ui.add(primary(&BAR, "Unlock the laptop")).clicked() {
                     self.tab.s.send(ToClient::Unlock);
                 }
             });
-            return None;
+            return act;
         }
         let caps = self.tab.s.caps.lock().unwrap().clone();
         if !terminal && state == State::Live && caps.is_some_and(|c| !c.desktop) {
             egui::Window::new("nobody").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.heading("Nobody is signed in to the desktop");
                 ui.label("The screen appears here as soon as somebody signs in there.");
-                if ui.add(primary(&BAR, "Open a terminal")).clicked() {
+                if self.tab.s.view_only() {
+                    if ui.add(primary(&BAR, "Take control")).clicked() {
+                        act = Some(Act::Watch(false));
+                    }
+                } else if ui.add(primary(&BAR, "Open a terminal")).clicked() {
                     act = Some(Act::Terminal);
                 }
             });

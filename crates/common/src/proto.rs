@@ -28,8 +28,9 @@ pub enum Hello {
     Update(crate::update::Ask),
 }
 
-/// 2: capabilities, pauses, heartbeats and terminals. Older programs ignore the number.
-pub const VERSION: u32 = 2;
+/// 2: capabilities, pauses, heartbeats and terminals. 3: watching without control.
+/// Older programs ignore the number.
+pub const VERSION: u32 = 3;
 
 pub fn hello(h: &Hello) -> Vec<u8> {
     let mut b = encode(h);
@@ -120,6 +121,9 @@ pub enum ToClient {
     Pause(bool),
     /// Version 2: answered with Pong.
     Ping(u32),
+    /// Only after CanWatch: whether the hub just watches. The client then ignores its keys,
+    /// mouse and clipboard, whatever arrives.
+    Watch(bool),
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -155,6 +159,11 @@ pub enum ToHub {
     Pong(u32),
     /// Another hub is in control now.
     TakenOver,
+    /// For hubs from version 3: the client understands Watch.
+    CanWatch,
+    /// While watching, and only when the pointer is not part of the picture: where it is within
+    /// the selected monitor. Outside 0..1 it is on another one.
+    CursorAt { x: f32, y: f32 },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -172,6 +181,22 @@ pub enum FileMsg {
     Error(String),
     /// Receiver's answer once everything is written.
     Done { error: Option<String> },
+}
+
+/// What a hub is doing on a client.
+pub mod mode {
+    pub const CONTROL: u8 = 0;
+    pub const WATCH: u8 = 1;
+    /// The hub will say so in a moment.
+    pub const UNKNOWN: u8 = 2;
+}
+
+impl ToClient {
+    /// Changes something on the laptop that a watching hub must leave alone.
+    pub fn controls(&self) -> bool {
+        use ToClient::*;
+        matches!(self, Key { .. } | MouseMove { .. } | MouseButton { .. } | Wheel { .. } | Clip(_) | Lock | Unlock)
+    }
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {

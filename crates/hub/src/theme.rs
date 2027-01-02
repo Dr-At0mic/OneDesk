@@ -208,7 +208,7 @@ pub fn laptop(g: &Painter, r: Rect, open: f32, picture: Option<TextureId>, p: &P
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
-    Expand, Shrink, Files, Sound, Mic, More, Lock, Plus, Screen, Terminal, Close, Minimize, Maximize, Restore, Gear, Update,
+    Expand, Shrink, Files, Sound, Mic, More, Lock, Plus, Screen, Terminal, Close, Minimize, Maximize, Restore, Gear, Update, Eye,
 }
 
 /// Line icons on a 20 unit grid. `off` strikes the symbol through.
@@ -295,6 +295,12 @@ pub fn icon(g: &Painter, at: Rect, i: Icon, col: Color32, off: bool) {
         Icon::Restore => {
             g.rect_stroke(Rect::from_min_max(q(4.5, 7.5), q(12.5, 15.5)), 1.5 * k, s, StrokeKind::Middle);
             line(&[(8.0, 4.8), (15.2, 4.8), (15.2, 12.0)]);
+        }
+        Icon::Eye => {
+            // Two arcs that meet in the corners.
+            arc(10.0, 15.5, 9.6, 215.0, 325.0);
+            arc(10.0, 4.5, 9.6, 35.0, 145.0);
+            g.circle_stroke(q(10.0, 10.0), 2.5 * k, s);
         }
         Icon::Screen => {
             g.rect_stroke(Rect::from_min_max(q(2.5, 4.0), q(17.5, 14.0)), 1.5 * k, s, StrokeKind::Middle);

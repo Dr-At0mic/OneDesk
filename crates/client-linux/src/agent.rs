@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -85,6 +85,14 @@ pub struct Current {
     tx: Tx,
     version: u32,
     stop: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
+}
+
+impl Current {
+    /// What to tell the person at this computer.
+    pub fn doing(&self) -> &'static str {
+        if self.mode.load(Relaxed) == mode::WATCH { "watched" } else { "controlled" }
+    }
 }
 
 pub struct Agent {
@@ -315,7 +323,9 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
         rx.timeout(Some(Duration::from_secs(30)))?;
     }
     let tx: Tx = Arc::new(Mutex::new(tx));
-    let cur = Current { name: name.clone(), key: peer_key, tcp, tx: tx.clone(), version, stop: stop.clone() };
+    // Newer hubs say at once whether they only watch.
+    let doing = Arc::new(AtomicU8::new(if version >= 3 { mode::UNKNOWN } else { mode::CONTROL }));
+    let cur = Current { name: name.clone(), key: peer_key, tcp, tx: tx.clone(), version, stop: stop.clone(), mode: doing.clone() };
     if let Some(old) = a.current.lock().unwrap().replace(cur) {
         old.stop.store(true, Relaxed);
         std::thread::spawn(move || {
@@ -329,9 +339,9 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
             let _ = old.tcp.shutdown(Shutdown::Both);
         });
     }
-    std::thread::spawn(move || {
-        let _ = Command::new("notify-send").args(["-a", "OneDesk", "OneDesk", &format!("{name} is now controlling this computer")]).status();
-    });
+    if version < 3 {
+        announce(&name, "controlling");
+    }
     let sh = Arc::new(Shared {
         stop: stop.clone(),
         monitor: AtomicUsize::new(0),
@@ -345,6 +355,9 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
     {
         let mut t = tx.lock().unwrap();
         t.send(&ToHub::Welcome { name: common::computer_name(), virtual_mic: true })?;
+        if version >= 3 {
+            t.send(&ToHub::CanWatch)?;
+        }
         t.send(&ToHub::CursorInVideo)?;
         t.send(&ToHub::CursorHidden)?;
     }
@@ -357,7 +370,7 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
         }
     });
     let me = Arc::as_ptr(&stop) as usize;
-    let r = control(a, &tx, &mut rx, &sh, me);
+    let r = control(a, &tx, &mut rx, &sh, me, &name, &doing);
     stop.store(true, Relaxed);
     tx.lock().unwrap().close();
     sound::unmute(me);
@@ -369,7 +382,15 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
     r
 }
 
-fn control(a: &Agent, tx: &Tx, rx: &mut Receiver, sh: &Shared, me: usize) -> Result<()> {
+/// Tells the person at this computer.
+fn announce(hub: &str, doing: &str) {
+    let text = format!("{hub} is now {doing} this computer");
+    std::thread::spawn(move || {
+        let _ = Command::new("notify-send").args(["-a", "OneDesk", "OneDesk", &text]).status();
+    });
+}
+
+fn control(a: &Agent, tx: &Tx, rx: &mut Receiver, sh: &Shared, me: usize, hub: &str, doing: &AtomicU8) -> Result<()> {
     let mut keys: HashSet<u32> = HashSet::new();
     let mut buttons: HashSet<i32> = HashSet::new();
     let with = |f: &dyn Fn(&Desktop) -> Result<()>| {
@@ -394,6 +415,14 @@ fn control(a: &Agent, tx: &Tx, rx: &mut Receiver, sh: &Shared, me: usize) -> Res
             }
         };
         match m {
+            m if m.controls() && doing.load(Relaxed) == mode::WATCH => {}
+            ToClient::Watch(on) => {
+                let now = if on { mode::WATCH } else { mode::CONTROL };
+                if doing.swap(now, Relaxed) != now {
+                    release(&mut keys, &mut buttons);
+                    announce(hub, if on { "watching" } else { "controlling" });
+                }
+            }
             ToClient::Key { scan, ext, down } => {
                 if let Some(k) = keycode(scan, ext) {
                     // GNOME repeats held keys by itself.

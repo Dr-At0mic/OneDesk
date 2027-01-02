@@ -70,6 +70,12 @@ pub struct Session {
     pub delay: AtomicU64,
     /// Somebody looks at the screen right now.
     watched: AtomicBool,
+    /// Only the screen and sound are shared: nothing here acts on the laptop.
+    view_only: AtomicBool,
+    /// The laptop knows about watching.
+    can_watch: AtomicBool,
+    /// Where the laptop's pointer is while watching.
+    pub pointer_at: Mutex<Option<(f32, f32)>>,
     /// Last key or mouse event.
     used: Mutex<Instant>,
     pub sound: AtomicBool,
@@ -86,7 +92,7 @@ pub struct Session {
 
 impl Session {
     /// `wake` is called whenever there is something new to show.
-    pub fn start(device: Device, keys: Keys, wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+    pub fn start(device: Device, keys: Keys, view_only: bool, wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         let s = Arc::new(Session {
             sound: AtomicBool::new(device.sound),
             mic: AtomicBool::new(device.mic),
@@ -109,6 +115,9 @@ impl Session {
             caps: Mutex::new(None),
             delay: AtomicU64::new(0),
             watched: AtomicBool::new(true),
+            view_only: AtomicBool::new(view_only),
+            can_watch: AtomicBool::new(false),
+            pointer_at: Mutex::new(None),
             used: Mutex::new(Instant::now()),
             clip: Mutex::new(None),
             clip_gen: AtomicUsize::new(0),
@@ -155,11 +164,56 @@ impl Session {
         self.closers.lock().unwrap().push(c);
     }
 
+    pub fn view_only(&self) -> bool {
+        self.view_only.load(Relaxed)
+    }
+
+    /// Switches between controlling the laptop and only watching it.
+    pub fn set_view_only(&self, on: bool) {
+        {
+            // Under the lock, so that no key can slip in behind the release.
+            let tx = self.tx.lock().unwrap();
+            if self.view_only.swap(on, Relaxed) == on {
+                return;
+            }
+            if let Some(t) = &*tx {
+                if on {
+                    let _ = t.send(ToClient::ReleaseAll);
+                }
+                if self.can_watch.load(Relaxed) {
+                    let _ = t.send(ToClient::Watch(on));
+                }
+            }
+        }
+        *self.pointer_at.lock().unwrap() = None;
+        if on {
+            *self.pending.lock().unwrap() = None;
+            if self.live_now() {
+                self.pointer_known();
+            }
+        } else if let Some(c) = &*self.clip.lock().unwrap() {
+            // What was copied here meanwhile.
+            c.read();
+        }
+        (self.wake)();
+    }
+
+    /// Clients before 0.3.0 on Windows can't tell where their pointer is.
+    fn pointer_known(&self) {
+        if self.view_only() && !self.can_watch.load(Relaxed) && !self.pointer_in_video.load(Relaxed) {
+            self.notice("The laptop's mouse pointer can't be shown. Update OneDesk Client there to see it.");
+        }
+    }
+
     pub fn send(&self, m: ToClient) {
+        let tx = self.tx.lock().unwrap();
+        if m.controls() && self.view_only() {
+            return;
+        }
         if matches!(m, ToClient::MouseMove { .. } | ToClient::Key { .. } | ToClient::Wheel { .. }) {
             *self.used.lock().unwrap() = Instant::now();
         }
-        if let Some(t) = &*self.tx.lock().unwrap() {
+        if let Some(t) = &*tx {
             let _ = t.send(m);
         }
     }
@@ -167,6 +221,13 @@ impl Session {
     pub fn end(&self) {
         self.stop.store(true, Relaxed);
         for c in self.closers.lock().unwrap().drain(..) {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Breaks the connection as a bad network would. It returns by itself.
+    pub fn interrupt(&self) {
+        for c in self.closers.lock().unwrap().iter() {
             let _ = c.shutdown(std::net::Shutdown::Both);
         }
     }
@@ -263,6 +324,8 @@ impl Session {
         if d.mute_laptop {
             let _ = mtx.send(ToClient::MuteSpeakers(true));
         }
+        self.can_watch.store(false, Relaxed);
+        *self.pointer_at.lock().unwrap() = None;
         *self.tx.lock().unwrap() = Some(mtx.clone());
         #[cfg(windows)]
         let _radio = net::Radio::steady();
@@ -284,7 +347,7 @@ impl Session {
                     self.virtual_mic.store(virtual_mic, Relaxed);
                     let me = self.clone();
                     std::thread::spawn(move || me.sound_loop());
-                    if let Some(c) = &*self.clip.lock().unwrap() {
+                    if let Some(c) = self.clip.lock().unwrap().as_ref().filter(|_| !self.view_only()) {
                         c.read();
                     }
                     self.set(State::Live);
@@ -329,6 +392,19 @@ impl Session {
                     self.locked.store(l, Relaxed);
                     (self.wake)();
                 }
+                ToHub::CanWatch => {
+                    let tx = self.tx.lock().unwrap();
+                    self.can_watch.store(true, Relaxed);
+                    if let Some(t) = &*tx {
+                        let _ = t.send(ToClient::Watch(self.view_only()));
+                    }
+                }
+                ToHub::CursorAt { x, y } => {
+                    *self.pointer_at.lock().unwrap() = Some((x, y));
+                    (self.wake)();
+                }
+                // Somebody else is working there. What they copy is not for this PC.
+                ToHub::Clip(_) | ToHub::ClipFiles { .. } if self.view_only() => {}
                 ToHub::Clip(d) => {
                     self.clip_gen.fetch_add(1, Relaxed);
                     if let Some(c) = &*self.clip.lock().unwrap() {
@@ -351,6 +427,7 @@ impl Session {
                         }
                         // The laptop answers every heartbeat, so silence means that it is gone.
                         rx.timeout(Some(Duration::from_secs(8)))?;
+                        self.pointer_known();
                         let (me, t, o) = (self.clone(), mtx.clone(), over.0.clone());
                         std::thread::spawn(move || me.heartbeat(&t, &o, started));
                     }
@@ -389,6 +466,9 @@ impl Session {
     fn copied(self: &Arc<Self>, c: Copied) {
         self.clip_gen.fetch_add(1, Relaxed);
         *self.pending.lock().unwrap() = None;
+        if self.view_only() {
+            return;
+        }
         match c {
             Copied::Data(d) => self.send(ToClient::Clip(d)),
             Copied::Files(f) => {
@@ -493,12 +573,13 @@ impl Session {
         std::thread::spawn(move || {
             // The microphone is opened only while it is switched on and the laptop can use it.
             while !o.load(Relaxed) {
-                if me.mic.load(Relaxed) && me.virtual_mic.load(Relaxed) {
+                let on = || me.mic.load(Relaxed) && !me.view_only();
+                if on() && me.virtual_mic.load(Relaxed) {
                     audio::capture(Source::Microphone, &o, |pcm| {
                         if tx.send(&AudioMsg::Pcm(pcm.to_vec())).is_err() {
                             o.store(true, Relaxed);
                         }
-                        me.mic.load(Relaxed) && !o.load(Relaxed)
+                        on() && !o.load(Relaxed)
                     });
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -566,4 +647,97 @@ pub fn pair(addr: SocketAddr, keys: &Keys, token: &str) -> Result<Device> {
     let (c, ok) = secure::pair_connect(addr, keys, token)?;
     let name = ok.name.chars().filter(|c| !c.is_control()).take(64).collect();
     Ok(Device::new(name, &c.peer_key, addr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::secure::Accepted;
+    use std::net::TcpListener;
+
+    /// A laptop that writes down what it is told. `new`: it understands watching.
+    fn laptop(new: bool) -> (Device, Keys, mpsc::Receiver<ToClient>, mpsc::Sender<ToHub>) {
+        let (ours, hub) = (Keys::generate(), Keys::generate());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let d = Device::new("test".into(), &ours.public, l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let (say, said) = mpsc::channel::<ToHub>();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let Ok(Accepted::Session(mut c)) = secure::accept(s, &ours, || None, |_| true) else { continue };
+                let Ok((Hello::Main { .. }, _)) = read_hello(&c.rx.recv_raw().unwrap()) else { continue };
+                c.tx.send(&ToHub::Welcome { name: "test".into(), virtual_mic: false }).unwrap();
+                if new {
+                    c.tx.send(&ToHub::CanWatch).unwrap();
+                }
+                let (mut out, tx) = (c.tx, tx.clone());
+                std::thread::spawn(move || while let Ok(m) = c.rx.recv::<ToClient>() {
+                    let _ = tx.send(m);
+                });
+                while let Ok(m) = said.recv() {
+                    let _ = out.send(&m);
+                }
+            }
+        });
+        (d, hub, rx, say)
+    }
+
+    fn all(s: &Arc<Session>) {
+        s.send(ToClient::Key { scan: 30, ext: false, down: true });
+        s.send(ToClient::MouseMove { x: 0.5, y: 0.5 });
+        s.send(ToClient::MouseButton { button: 0, down: true });
+        s.send(ToClient::Wheel { dx: 0, dy: 120 });
+        s.send(ToClient::Lock);
+        s.send(ToClient::Unlock);
+        s.copied(Copied::Data(ClipData { text: Some("x".into()), ..Default::default() }));
+        s.send(ToClient::Ack(7)); // marks the end
+    }
+
+    fn got(rx: &mpsc::Receiver<ToClient>) -> Vec<String> {
+        let mut v = vec![];
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).expect("the mark") {
+                ToClient::Ack(7) => return v,
+                ToClient::Bitrate { .. } => {}
+                m => v.push(format!("{m:?}").split([' ', '{']).next().unwrap().to_string()),
+            }
+        }
+    }
+
+    #[test]
+    fn watching_sends_nothing_that_acts() {
+        std::env::set_var("ONEDESK_TEST", "1");
+        for new in [true, false] {
+            let (d, k, rx, say) = laptop(new);
+            let s = Session::start(d, k, true, || {});
+            let t = Instant::now();
+            while !(s.live_now() && s.can_watch.load(Relaxed) == new) {
+                assert!(t.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            all(&s);
+            // An old client must never see a message it does not know.
+            assert_eq!(got(&rx), if new { vec!["Watch(true)"] } else { vec![] });
+            // Large files copied there are not even offered.
+            say.send(ToHub::ClipFiles { offer: 1, count: 1, bytes: u64::MAX }).unwrap();
+            say.send(ToHub::Notice("after".into())).unwrap();
+            while !s.notices.lock().unwrap().iter().any(|n| n.0 == "after") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(s.pending.lock().unwrap().is_none());
+
+            s.set_view_only(false);
+            all(&s);
+            let mut want = vec!["Key", "MouseMove", "MouseButton", "Wheel", "Lock", "Unlock", "Clip(ClipData"];
+            if new {
+                want.insert(0, "Watch(false)");
+            }
+            assert_eq!(got(&rx), want);
+
+            s.set_view_only(true);
+            all(&s);
+            assert_eq!(got(&rx), if new { vec!["ReleaseAll", "Watch(true)"] } else { vec!["ReleaseAll"] });
+            s.end();
+        }
+    }
 }
