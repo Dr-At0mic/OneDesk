@@ -72,12 +72,20 @@ try {
     Start-Sleep 25
     Check (((Get-Process onedesk-client | Sort-Object Id | ForEach-Object Id) -join ',') -eq $id) 'it stays there and does not update again'
 
+    function Ask($request) {
+        $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'OneDeskClient', 'InOut')
+        $pipe.Connect(5000)
+        $b = [Text.Encoding]::UTF8.GetBytes("$request`n"); $pipe.Write($b, 0, $b.Length); $pipe.Flush()
+        (New-Object IO.StreamReader $pipe).ReadLine() | ConvertFrom-Json
+        $pipe.Dispose()
+    }
+    Check ((Ask '"Status"').notify -eq $true) 'notifications are on at first'
+    Check ((Ask '{"Notify":false}').notify -eq $false) 'they can be switched off'
+    Restart-Service OneDeskClient
+    Check (Until 30 { try { (Ask '"Status"').notify -eq $false } catch { $false } }) 'and stay off after a restart'
+
     # Watching without control, over a real connection.
-    $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'OneDeskClient', 'InOut')
-    $pipe.Connect(5000)
-    $ask = [Text.Encoding]::UTF8.GetBytes("`"NewToken`"`n"); $pipe.Write($ask, 0, $ask.Length); $pipe.Flush()
-    $token = ((New-Object IO.StreamReader $pipe).ReadLine() | ConvertFrom-Json).token[0]
-    $pipe.Dispose()
+    $token = (Ask '"NewToken"').token[0]
     & "$t\watch.exe" 127.0.0.1:47820 $token
     Check ($LASTEXITCODE -eq 0) 'watching shows the screen and changes nothing'
 

@@ -98,6 +98,12 @@ impl eframe::App for App {
             }
             ui.add_space(12.0);
             ui.separator();
+            let mut notify = st.notify;
+            if ui.checkbox(&mut notify, "Notify when a PC starts to control or watch this computer").changed() {
+                self.ask(Request::Notify(notify));
+            }
+            ui.add_space(12.0);
+            ui.separator();
             ui.weak(if st.virtual_mic {
                 "Microphone: ready. Apps can use “CABLE Output” as microphone."
             } else {

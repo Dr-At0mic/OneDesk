@@ -15,6 +15,13 @@ pub struct Config {
     private: String,
     public: String,
     pub hubs: Vec<Hub>,
+    /// Say it on the screen when a hub starts to control or watch this computer.
+    #[serde(default = "yes")]
+    pub notify: bool,
+}
+
+pub fn yes() -> bool {
+    true
 }
 
 pub fn dir() -> PathBuf {
@@ -34,7 +41,7 @@ impl Config {
             Ok(b) => Ok(serde_json::from_slice(&b)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let k = Keys::generate();
-                let c = Config { private: common::hex(&k.private), public: common::hex(&k.public), hubs: vec![] };
+                let c = Config { private: common::hex(&k.private), public: common::hex(&k.public), hubs: vec![], notify: true };
                 c.save()?;
                 Ok(c)
             }

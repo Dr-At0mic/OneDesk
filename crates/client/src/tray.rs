@@ -45,7 +45,9 @@ pub fn start(a: Arc<Agent>) {
                         copy(&mut n.szInfoTitle, "OneDesk");
                         copy(&mut n.szInfo, &format!("{hub} is now {does} this computer"));
                         n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-                        n.uFlags |= NIF_INFO;
+                        if a.cfg.lock().unwrap().notify {
+                            n.uFlags |= NIF_INFO;
+                        }
                     }
                     None => copy(&mut n.szTip, "OneDesk: ready"),
                 }

@@ -1,6 +1,6 @@
 //! Pairing and managing hubs, from the terminal or a small dialog.
 //! Talks to the agent over a socket only this user can open.
-use crate::agent::{Agent, Hub};
+use crate::agent::{yes, Agent, Hub};
 use crate::signin;
 use anyhow::{Context, Result};
 use common::update::{Ask, State};
@@ -18,6 +18,8 @@ pub enum Request {
     NewToken,
     Remove(String),
     Update(Ask),
+    /// Whether to show notifications about hubs.
+    Notify(bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,6 +32,8 @@ pub struct Status {
     #[serde(default)]
     pub doing: String,
     pub update: State,
+    #[serde(default = "yes")]
+    pub notify: bool,
 }
 
 fn path() -> PathBuf {
@@ -62,15 +66,25 @@ fn answer(a: &Agent, s: UnixStream) -> Result<()> {
         Request::NewToken => a.new_token(),
         Request::Remove(k) => a.remove_hub(k)?,
         Request::Update(_) => {}
+        Request::Notify(on) => {
+            let mut c = a.cfg.lock().unwrap();
+            c.notify = *on;
+            c.save()?;
+        }
     }
     let q = match r {
         Request::Update(q) => q,
         _ => Ask::Status,
     };
     let now = a.current.lock().unwrap().as_ref().map(|c| (c.name.clone(), c.doing()));
+    let (hubs, notify) = {
+        let c = a.cfg.lock().unwrap();
+        (c.hubs.clone(), c.notify)
+    };
     let st = Status {
         name: common::computer_name(),
-        hubs: a.cfg.lock().unwrap().hubs.clone(),
+        hubs,
+        notify,
         token: a.token(),
         connected: now.as_ref().map(|n| n.0.clone()),
         doing: now.map_or("", |n| n.1).into(),
@@ -144,6 +158,15 @@ pub fn cli(a: &[&str]) -> Result<()> {
                 _ => "New versions are only announced. To install one: updates install",
             });
         }
+        ["notifications", rest @ ..] => {
+            let s = match rest {
+                [] => ask(&Request::Status)?,
+                ["on"] => ask(&Request::Notify(true))?,
+                ["off"] => ask(&Request::Notify(false))?,
+                _ => anyhow::bail!("notifications [on | off]"),
+            };
+            println!("{}", notifications(s.notify));
+        }
         ["signin", rest @ ..] => {
             let me = std::env::current_exe()?;
             match rest {
@@ -155,9 +178,17 @@ pub fn cli(a: &[&str]) -> Result<()> {
             anyhow::ensure!(signin::possible(), "This needs a desktop with GDM, GNOME's sign-in screen.");
             println!("{}", signin::text());
         }
-        _ => println!("onedesk-client install | pair | status | remove <id> | signin [on | off] | updates [on | notify | off | check | install] | uninstall"),
+        _ => println!("onedesk-client install | pair | status | remove <id> | signin [on | off] | notifications [on | off] | updates [on | notify | off | check | install] | uninstall"),
     }
     Ok(())
+}
+
+fn notifications(on: bool) -> &'static str {
+    if on {
+        "Notifications are on: this computer says when a PC starts to control or watch it."
+    } else {
+        "Notifications are off: nothing appears when a PC starts to control or watch this computer."
+    }
 }
 
 fn zenity(a: &[&str]) -> Result<(bool, String)> {
@@ -182,6 +213,14 @@ fn updates() -> Result<()> {
         zenity(&["--info", "--no-markup", &format!("--text={t}")])?;
     } else if String::from_utf8_lossy(&o.stdout).contains("Turn") {
         ask(&Request::Update(Ask::Set { check: s.check || !s.auto, auto: !s.auto }))?;
+    }
+    Ok(())
+}
+
+fn notify(on: bool) -> Result<()> {
+    let b = if on { "--ok-label=Turn off" } else { "--ok-label=Turn on" };
+    if zenity(&["--question", "--no-markup", "--cancel-label=Close", b, &format!("--text={}", notifications(on))])?.0 {
+        ask(&Request::Notify(!on))?;
     }
     Ok(())
 }
@@ -216,6 +255,7 @@ pub fn window() -> Result<()> {
         .args(["--title=OneDesk", "--width=420", "--question", "--no-markup", "--ok-label=Pair with a hub", "--cancel-label=Close"])
         .arg("--extra-button=Remove a hub")
         .arg("--extra-button=Updates")
+        .arg("--extra-button=Notifications")
         .args(signin::possible().then_some("--extra-button=After a restart"))
         .arg(format!("--text={}\n\n{state}\nPaired hubs: {hubs}", s.name))
         .output()?;
@@ -233,6 +273,8 @@ pub fn window() -> Result<()> {
         }
     } else if String::from_utf8_lossy(&o.stdout).contains("Updates") {
         updates()?;
+    } else if String::from_utf8_lossy(&o.stdout).contains("Notifications") {
+        notify(s.notify)?;
     } else if String::from_utf8_lossy(&o.stdout).contains("restart") {
         restart()?;
     }

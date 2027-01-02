@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "common",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "client-linux"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "common",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1676,7 +1676,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hub"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3292,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "windows 0.61.3",

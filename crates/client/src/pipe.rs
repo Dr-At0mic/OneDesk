@@ -1,7 +1,7 @@
 //! Local administration channel between the client window and the agent.
 //! Open to administrators only: whoever can pair a hub controls this computer.
 use crate::agent::Agent;
-use crate::config::Hub;
+use crate::config::{yes, Hub};
 use anyhow::{Context, Result};
 use common::update::{Ask, State};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub enum Request {
     CancelToken,
     Remove(String),
     Update(Ask),
+    /// Whether to show notifications about hubs.
+    Notify(bool),
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -42,6 +44,8 @@ pub struct Status {
     pub virtual_mic: bool,
     #[serde(default)]
     pub update: State,
+    #[serde(default = "yes")]
+    pub notify: bool,
 }
 
 pub fn serve(a: Arc<Agent>) {
@@ -95,14 +99,24 @@ fn answer(a: &Agent, f: File) -> Result<()> {
         Request::CancelToken => *a.token.lock().unwrap() = None,
         Request::Remove(k) => a.remove_hub(k)?,
         Request::Update(_) => {}
+        Request::Notify(on) => {
+            let mut c = a.cfg.lock().unwrap();
+            c.notify = *on;
+            c.save()?;
+        }
     }
     let q = match r {
         Request::Update(q) => q,
         _ => Ask::Status,
     };
+    let (hubs, notify) = {
+        let c = a.cfg.lock().unwrap();
+        (c.hubs.clone(), c.notify)
+    };
     let s = Status {
         name: common::computer_name(),
-        hubs: a.cfg.lock().unwrap().hubs.clone(),
+        hubs,
+        notify,
         token: a.token(),
         connected: a.current.lock().unwrap().as_ref().map(|c| c.0.clone()),
         watching: a.mode.load(std::sync::atomic::Ordering::Relaxed) == common::proto::mode::WATCH,

@@ -33,6 +33,13 @@ pub struct Config {
     private: String,
     public: String,
     pub hubs: Vec<Hub>,
+    /// Say it on the screen when a hub starts to control or watch this computer.
+    #[serde(default = "yes")]
+    pub notify: bool,
+}
+
+pub fn yes() -> bool {
+    true
 }
 
 fn home() -> PathBuf {
@@ -52,7 +59,7 @@ impl Config {
             Ok(b) => Ok(serde_json::from_slice(&b)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let k = Keys::generate();
-                let c = Config { private: common::hex(&k.private), public: common::hex(&k.public), hubs: vec![] };
+                let c = Config { private: common::hex(&k.private), public: common::hex(&k.public), hubs: vec![], notify: true };
                 c.save()?;
                 Ok(c)
             }
@@ -60,7 +67,7 @@ impl Config {
         }
     }
 
-    fn save(&self) -> Result<()> {
+    pub fn save(&self) -> Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let d = data_dir();
@@ -340,7 +347,7 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
         });
     }
     if version < 3 {
-        announce(&name, "controlling");
+        announce(a, &name, "controlling");
     }
     let sh = Arc::new(Shared {
         stop: stop.clone(),
@@ -383,7 +390,10 @@ fn session(a: &Arc<Agent>, c: Conn, version: u32) -> Result<()> {
 }
 
 /// Tells the person at this computer.
-fn announce(hub: &str, doing: &str) {
+fn announce(a: &Agent, hub: &str, doing: &str) {
+    if !a.cfg.lock().unwrap().notify {
+        return;
+    }
     let text = format!("{hub} is now {doing} this computer");
     std::thread::spawn(move || {
         let _ = Command::new("notify-send").args(["-a", "OneDesk", "OneDesk", &text]).status();
@@ -420,7 +430,7 @@ fn control(a: &Agent, tx: &Tx, rx: &mut Receiver, sh: &Shared, me: usize, hub: &
                 let now = if on { mode::WATCH } else { mode::CONTROL };
                 if doing.swap(now, Relaxed) != now {
                     release(&mut keys, &mut buttons);
-                    announce(hub, if on { "watching" } else { "controlling" });
+                    announce(a, hub, if on { "watching" } else { "controlling" });
                 }
             }
             ToClient::Key { scan, ext, down } => {

@@ -178,7 +178,7 @@ Every download is checked against a list that is signed with the maintainer's ke
 - Clients answer private (local) addresses only; the Windows firewall rule allows the local subnet only.
 - A paired hub has full control of the laptop whenever it wants. **Watch** protects against slips, not against the hub. Remove a hub any time in OneDesk Client.
 - The hub's own key is encrypted for your account on Windows. On Linux it is a file only your user can read, in `~/.config/onedesk-hub`.
-- The laptop shows a notification when a hub starts to control or watch it.
+- The laptop shows a notification when a hub starts to control or watch it. If all machines are yours, you can switch that off in *OneDesk Client* on the laptop, or with `onedesk-client notifications off` on Linux.
 - Whoever has the maintainer's signing key could update every machine that has automatic updates on. If that worries you, switch them off and install by hand.
 
 ## Build
